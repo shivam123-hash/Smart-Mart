@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
-import { View, StyleSheet, Animated, Dimensions, Modal, TouchableWithoutFeedback } from 'react-native';
+import { View, StyleSheet, Animated, Dimensions, Modal, TouchableWithoutFeedback, KeyboardAvoidingView, Platform } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -39,6 +39,10 @@ const RateOrderSheet = ({ visible, onClose, onSubmit }: Props) => {
 
   return (
     <Modal transparent visible={visible} animationType="none" statusBarTranslucent>
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
       <View style={styles.container}>
         <TouchableWithoutFeedback onPress={onClose}>
           <Animated.View style={[styles.backdrop, { opacity: backdropAnim.interpolate({ inputRange: [0, 1], outputRange: [0, 0.5] }) }]} />
@@ -84,6 +88,7 @@ const RateOrderSheet = ({ visible, onClose, onSubmit }: Props) => {
           </TouchableOpacity>
         </Animated.View>
       </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 };

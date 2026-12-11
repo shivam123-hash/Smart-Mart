@@ -1,11 +1,14 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import LocalizedText from '../../i18n/LocalizedText';
-import { View, StyleSheet, Image, Dimensions, ViewStyle } from 'react-native';
+import { View, StyleSheet, Image, Dimensions, ViewStyle, Animated } from 'react-native';
 import TouchableOpacity from '../AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSharedTransition } from './SharedTransitionContext';
 import { useCart } from '../../../features/cart/context/CartContext';
-import { getProductReviews } from '../../../features/catalog/data/productReviews';
+import { useWishlist } from '../../../features/catalog/context/WishlistContext';
+import { resolveMediaUrl } from '../../api/apiClient';
+
+const FALLBACK_IMAGE = 'https://cdn-icons-png.flaticon.com/512/3194/3194591.png';
 
 const { width } = Dimensions.get('window');
 
@@ -38,6 +41,63 @@ export const SharedProductCard: React.FC<SharedProductCardProps> = ({
   const cardRef = useRef<any>(null);
   const { openProduct } = useSharedTransition();
   const { addProduct } = useCart();
+  const { isFavorite, toggleFavorite } = useWishlist();
+  const favorited = isFavorite(item.id);
+  const resolvedImage = resolveMediaUrl(item.image) || FALLBACK_IMAGE;
+  const [imageUri, setImageUri] = useState(resolvedImage);
+  const [justAdded, setJustAdded] = useState(false);
+  const heartScale = useRef(new Animated.Value(1)).current;
+  const addScale = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    setImageUri(resolvedImage);
+  }, [resolvedImage]);
+
+  const handleHeartPress = () => {
+    Animated.sequence([
+      Animated.spring(heartScale, {
+        toValue: 1.32,
+        friction: 4,
+        tension: 180,
+        useNativeDriver: true,
+      }),
+      Animated.spring(heartScale, {
+        toValue: 1,
+        friction: 5,
+        tension: 140,
+        useNativeDriver: true,
+      }),
+    ]).start();
+    if (onFavorite) {
+      onFavorite(item);
+    } else {
+      toggleFavorite(item);
+    }
+  };
+
+  const handleAddPress = () => {
+    Animated.sequence([
+      Animated.spring(addScale, {
+        toValue: 0.88,
+        friction: 6,
+        tension: 220,
+        useNativeDriver: true,
+      }),
+      Animated.spring(addScale, {
+        toValue: 1,
+        friction: 4,
+        tension: 160,
+        useNativeDriver: true,
+      }),
+    ]).start();
+    setJustAdded(true);
+    setTimeout(() => setJustAdded(false), 900);
+    if (onAdd) {
+      onAdd(item);
+    } else {
+      addProduct(item);
+    }
+  };
 
   const handleCardPress = () => {
     if (onPress) {
@@ -47,7 +107,7 @@ export const SharedProductCard: React.FC<SharedProductCardProps> = ({
 
     // Measure exact screen coordinates in window
     cardRef.current?.measureInWindow((x: number, y: number, cardWidth: number, cardHeight: number) => {
-      openProduct({ ...item, reviews: getProductReviews(item) }, {
+      openProduct(item, {
         x,
         y,
         width: cardWidth,
@@ -63,19 +123,38 @@ export const SharedProductCard: React.FC<SharedProductCardProps> = ({
         onPress={handleCardPress}
         activeOpacity={0.88}
       >
+        {item.discountPct ? (
+          <View style={styles.discountPill}>
+            <LocalizedText style={styles.discountPillText}>{`${item.discountPct}% OFF`}</LocalizedText>
+          </View>
+        ) : typeof item.availableQty === 'number' && item.availableQty > 0 && item.availableQty <= 5 ? (
+          <View style={[styles.discountPill, { backgroundColor: '#fffbeb' }]}>
+            <LocalizedText style={[styles.discountPillText, { color: '#d97706' }]}>
+              {`Only ${item.availableQty} left`}
+            </LocalizedText>
+          </View>
+        ) : null}
+
         <TouchableOpacity
           style={styles.favoriteIcon}
-          onPress={() => onFavorite && onFavorite(item)}
+          onPress={handleHeartPress}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
         >
-          <Icon name="heart" size={18} color="#1a1a1a" />
+          <Animated.View style={{ transform: [{ scale: heartScale }] }}>
+            <Icon name="heart" size={18} color={favorited ? '#ff4d4f' : '#1a1a1a'} />
+          </Animated.View>
         </TouchableOpacity>
 
         <View style={styles.productImageContainer}>
           <Image
-            source={{ uri: item.image }}
+            source={{ uri: imageUri }}
             style={styles.productImage}
             resizeMode="contain"
+            onError={() => {
+              if (imageUri !== FALLBACK_IMAGE) {
+                setImageUri(FALLBACK_IMAGE);
+              }
+            }}
           />
         </View>
 
@@ -91,13 +170,17 @@ export const SharedProductCard: React.FC<SharedProductCardProps> = ({
               <LocalizedText style={styles.originalPrice}>{item.originalPrice}</LocalizedText>
             ) : null}
           </View>
-          <TouchableOpacity
-            style={styles.addButton}
-            onPress={() => (onAdd ? onAdd(item) : addProduct(item))}
-            activeOpacity={0.8}
-          >
-            <LocalizedText style={styles.addButtonText}>Add</LocalizedText>
-          </TouchableOpacity>
+          <Animated.View style={{ transform: [{ scale: addScale }] }}>
+            <TouchableOpacity
+              style={[styles.addButton, justAdded && styles.addButtonDone]}
+              onPress={handleAddPress}
+              activeOpacity={0.8}
+            >
+              <LocalizedText style={styles.addButtonText}>
+                {justAdded ? 'Added' : 'Add'}
+              </LocalizedText>
+            </TouchableOpacity>
+          </Animated.View>
         </View>
       </TouchableOpacity>
     </View>
@@ -117,6 +200,21 @@ const styles = StyleSheet.create({
     top: 15,
     right: 15,
     zIndex: 1,
+  },
+  discountPill: {
+    position: 'absolute',
+    top: 12,
+    left: 12,
+    backgroundColor: '#EAF5ED',
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 8,
+    zIndex: 1,
+  },
+  discountPillText: {
+    color: '#258B3E',
+    fontSize: 10,
+    fontFamily: 'Poppins-Bold',
   },
   productImageContainer: {
     height: 110,
@@ -167,6 +265,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 15,
     paddingVertical: 6,
     borderRadius: 8,
+  },
+  addButtonDone: {
+    backgroundColor: '#1A632C',
   },
   addButtonText: {
     color: '#ffffff',

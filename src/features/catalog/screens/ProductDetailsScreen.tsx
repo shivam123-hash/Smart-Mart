@@ -7,33 +7,116 @@ import Icon from '@react-native-vector-icons/feather';
 import { getProductReviews } from '../data/productReviews';
 import { useSharedTransition } from '../../../shared/components/sharedTransition';
 import { useCart } from '../../cart/context/CartContext';
+import { useAuth } from '../../auth/context/AuthContext';
+import { useWishlist } from '../context/WishlistContext';
+import {
+  mapDetailToCard,
+  mapReviewRow,
+  productDetailApi,
+  resolveProductImages,
+} from '../services/productDetailApi';
 
 const { width } = Dimensions.get('window');
 
-const SIMILAR_PRODUCTS = [
-  { id: '1', name: 'Fortune Soyabean Refined Oil', size: '5 L', price: '₹10', originalPrice: '₹12', image: 'https://cdn-icons-png.flaticon.com/512/2553/2553609.png' },
-  { id: '2', name: 'Fortune Rice Bran Refined Oil', size: '5 L', price: '₹15', originalPrice: '₹18', image: 'https://cdn-icons-png.flaticon.com/512/2553/2553609.png' },
-];
-
 const ProductDetailsScreen = ({ route, navigation }: any) => {
-  const { item = {} } = route.params || {};
-  const productReviews = getProductReviews(item);
-  const [isFavorite, setIsFavorite] = useState(false);
+  const initialItem = route.params?.item || {};
+  const [item, setItem] = useState<any>(initialItem);
+  const [productReviews, setProductReviews] = useState<any[]>([]);
+  const [reviewSummary, setReviewSummary] = useState<{ average: number; count: number } | null>(
+    null,
+  );
+  const [similarProducts, setSimilarProducts] = useState<any[]>([]);
   const [isDescriptionExpanded, setIsDescriptionExpanded] = useState(false);
   const averageReviewRating =
-    productReviews.reduce((total, review) => total + review.rating, 0) /
-    productReviews.length;
+    reviewSummary && reviewSummary.count > 0
+      ? reviewSummary.average
+      : productReviews.length > 0
+        ? productReviews.reduce((total, review) => total + review.rating, 0) /
+          productReviews.length
+        : 0;
   const carouselRef = useRef<FlatList>(null);
   const scrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
   const similarCardRefs = useRef<
     Record<string, React.ElementRef<typeof View> | null>
   >({});
   const { openProduct } = useSharedTransition();
-  const { addProduct } = useCart();
+  const { addProduct, itemCount } = useCart();
+  const { isAuthenticated } = useAuth();
+  const { isFavorite: isProductFavorite, toggleFavorite } = useWishlist();
+  const isFavorite = isProductFavorite(item?.id);
   const detailsLayoutY = useRef(0);
   const reviewsLayoutY = useRef(0);
   const scrollX = useRef(new Animated.Value(0)).current;
   const bottomBarAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    setItem(initialItem);
+    setProductReviews([]);
+  }, [initialItem]);
+
+  useEffect(() => {
+    console.log('[ProductDetails] item state:', item);
+  }, [item]);
+
+  useEffect(() => {
+    const productId = initialItem?.id;
+    console.log('[ProductDetails] mounted with route item:', initialItem);
+    if (!productId) {
+      return;
+    }
+
+    let active = true;
+
+    const loadProductDetails = async () => {
+      const [detailRes, reviewsRes] = await Promise.allSettled([
+        productDetailApi.getProductById(productId),
+        productDetailApi.getProductReviews(productId, 10),
+      ]);
+
+      if (!active) {
+        return;
+      }
+
+      if (detailRes.status === 'fulfilled') {
+        console.log('[ProductDetails] GET /products/:id ->', detailRes.value);
+        const mapped = mapDetailToCard(detailRes.value);
+        setItem((prev: any) => ({ ...prev, ...mapped }));
+
+        const aisleKey = detailRes.value.category?.aisleKey ?? detailRes.value.aisleKey;
+        if (aisleKey) {
+          productDetailApi
+            .getSimilarProducts(aisleKey, productId)
+            .then((similar) => {
+              if (active && similar.length > 0) {
+                console.log('[ProductDetails] similar products ->', similar);
+                setSimilarProducts(similar);
+              }
+            })
+            .catch((err) => {
+              console.warn('[ProductDetails] similar products error ->', err);
+            });
+        }
+      } else {
+        console.warn('[ProductDetails] GET /products/:id failed ->', detailRes.reason);
+      }
+
+      if (reviewsRes.status === 'fulfilled') {
+        console.log('[ProductDetails] GET /products/:id/reviews ->', reviewsRes.value);
+        const page = reviewsRes.value;
+        if (page.summary && page.summary.count > 0) {
+          setReviewSummary(page.summary);
+        }
+        setProductReviews(page.data.map(mapReviewRow));
+      } else {
+        console.warn('[ProductDetails] GET /products/:id/reviews failed ->', reviewsRes.reason);
+      }
+    };
+
+    loadProductDetails();
+    return () => {
+      active = false;
+    };
+  }, [initialItem?.id, isAuthenticated]);
 
   useEffect(() => {
     Animated.spring(bottomBarAnim, {
@@ -52,116 +135,16 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
   }
 
   const getProductGallery = (prodItem: any): SlideItem[] => {
-    if (prodItem?.images && Array.isArray(prodItem.images) && prodItem.images.length > 0) {
-      const labels = ['Front View', 'Back & Ingredients', 'Side View', 'Nutrition & Seal'];
-      return prodItem.images.map((img: any, idx: number) => ({
-        id: String(idx),
-        uri: typeof img === 'string' ? img : undefined,
-        source: typeof img !== 'string' ? img : undefined,
-        label: labels[idx] || `Side ${idx + 1}`,
-      }));
-    }
-
-    const name = (prodItem?.name || '').toLowerCase();
-    const primaryImg = prodItem?.image || 'https://cdn-icons-png.flaticon.com/512/2553/2553691.png';
-
-    // 1. Snacks / Chips / Munchies (e.g. Flaticon 2553691)
-    if (name.includes('surf') || name.includes('detergent') || (typeof primaryImg === 'string' && primaryImg.includes('2553691'))) {
-      return [
-        { id: '1', uri: 'https://cdn-icons-png.flaticon.com/512/2553/2553691.png', label: 'Front Pack' },
-        { id: '2', uri: 'https://cdn-icons-png.flaticon.com/512/3082/3082060.png', label: 'Back & Ingredients' },
-        { id: '3', uri: 'https://cdn-icons-png.flaticon.com/512/2553/2553673.png', label: 'Side & Open Pack' },
-        { id: '4', uri: 'https://cdn-icons-png.flaticon.com/512/3655/3655589.png', label: 'Nutrition Facts & Seal' },
-      ];
-    }
-
-    // 2. Oil / Dal / Staples
-    if (name.includes('oil') || name.includes('fortune') || name.includes('dal')) {
-      return [
-        { id: '1', uri: typeof primaryImg === 'string' ? primaryImg : 'https://cdn-icons-png.flaticon.com/512/2553/2553609.png', label: 'Front Bottle' },
-        { id: '2', uri: 'https://cdn-icons-png.flaticon.com/512/3082/3082060.png', label: 'Back & Nutritional Info' },
-        { id: '3', uri: 'https://cdn-icons-png.flaticon.com/512/2553/2553634.png', label: 'Side & Pouring Spout' },
-        { id: '4', uri: 'https://cdn-icons-png.flaticon.com/512/3655/3655589.png', label: 'Purity & Quality Seal' },
-      ];
-    }
-
-    // 3. Apples / Fruits
-    if (name.includes('apple') || name.includes('fruit')) {
-      return [
-        { id: '1', uri: 'https://cdn-icons-png.flaticon.com/512/3194/3194591.png', label: 'Fresh Whole Fruit' },
-        { id: '2', uri: 'https://cdn-icons-png.flaticon.com/512/415/415682.png', label: 'Sliced Cross-Section' },
-        { id: '3', uri: 'https://cdn-icons-png.flaticon.com/512/3082/3082011.png', label: 'Farm Fresh Box' },
-        { id: '4', uri: 'https://cdn-icons-png.flaticon.com/512/3655/3655589.png', label: 'Organic Certified' },
-      ];
-    }
-
-    // 4. Atta / Flour
-    if (name.includes('atta') || name.includes('flour') || name.includes('aashirvaad')) {
-      return [
-        { id: '1', uri: 'https://cdn-icons-png.flaticon.com/512/3014/3014436.png', label: 'Pack Front' },
-        { id: '2', uri: 'https://cdn-icons-png.flaticon.com/512/3082/3082060.png', label: 'Back & Nutrition Table' },
-        { id: '3', uri: 'https://cdn-icons-png.flaticon.com/512/992/992747.png', label: '100% Whole Wheat Grain' },
-        { id: '4', uri: 'https://cdn-icons-png.flaticon.com/512/3014/3014476.png', label: 'Soft Roti Preparation' },
-      ];
-    }
-
-    // 5. Milk / Dairy
-    if (name.includes('milk') || name.includes('dairy')) {
-      return [
-        { id: '1', uri: 'https://cdn-icons-png.flaticon.com/512/869/869687.png', label: 'Carton Front' },
-        { id: '2', uri: 'https://cdn-icons-png.flaticon.com/512/3082/3082060.png', label: 'Back & Barcode' },
-        { id: '3', uri: 'https://cdn-icons-png.flaticon.com/512/2405/2405479.png', label: 'Poured Milk Glass' },
-        { id: '4', uri: 'https://cdn-icons-png.flaticon.com/512/3655/3655589.png', label: 'Pure Dairy Certified' },
-      ];
-    }
-
-    // 6. Juice / Cold drinks
-    if (name.includes('juice') || name.includes('drink')) {
-      return [
-        { id: '1', uri: 'https://cdn-icons-png.flaticon.com/512/2405/2405597.png', label: 'Bottle Front' },
-        { id: '2', uri: 'https://cdn-icons-png.flaticon.com/512/3082/3082060.png', label: 'Back & Ingredients' },
-        { id: '3', uri: 'https://cdn-icons-png.flaticon.com/512/2405/2405451.png', label: 'Fresh Pour & Pulp' },
-        { id: '4', uri: 'https://cdn-icons-png.flaticon.com/512/3655/3655589.png', label: '100% Real Juice Seal' },
-      ];
-    }
-
-    // 7. Tea / Coffee
-    if (name.includes('tea') || name.includes('coffee') || name.includes('lipton')) {
-      return [
-        { id: '1', uri: 'https://cdn-icons-png.flaticon.com/512/924/924514.png', label: 'Box Front' },
-        { id: '2', uri: 'https://cdn-icons-png.flaticon.com/512/3082/3082060.png', label: 'Back & Brewing Guide' },
-        { id: '3', uri: 'https://cdn-icons-png.flaticon.com/512/924/924512.png', label: 'Steaming Cup' },
-        { id: '4', uri: 'https://cdn-icons-png.flaticon.com/512/1514/1514935.png', label: 'Handpicked Green Leaves' },
-      ];
-    }
-
-    // 8. Frozen peas / Instant food
-    if (name.includes('peas') || name.includes('frozen')) {
-      return [
-        { id: '1', uri: 'https://cdn-icons-png.flaticon.com/512/3014/3014493.png', label: 'Pack Front' },
-        { id: '2', uri: 'https://cdn-icons-png.flaticon.com/512/3082/3082060.png', label: 'Back & Storage Info' },
-        { id: '3', uri: 'https://cdn-icons-png.flaticon.com/512/2347/2347028.png', label: 'Fresh Green Pods' },
-        { id: '4', uri: 'https://cdn-icons-png.flaticon.com/512/3655/3655589.png', label: 'Flash Frozen Lock' },
-      ];
-    }
-
-    // 9. Chicken / Meat
-    if (name.includes('chicken') || name.includes('meat')) {
-      return [
-        { id: '1', uri: 'https://cdn-icons-png.flaticon.com/512/3143/3143645.png', label: 'Sealed Tray Front' },
-        { id: '2', uri: 'https://cdn-icons-png.flaticon.com/512/3082/3082060.png', label: 'Back & Expiry Details' },
-        { id: '3', uri: 'https://cdn-icons-png.flaticon.com/512/1046/1046751.png', label: 'Fresh Boneless Cut' },
-        { id: '4', uri: 'https://cdn-icons-png.flaticon.com/512/3655/3655589.png', label: 'Quality Certified' },
-      ];
-    }
-
-    // Fallback
-    return [
-      { id: '1', uri: typeof primaryImg === 'string' ? primaryImg : undefined, source: typeof primaryImg !== 'string' ? primaryImg : undefined, label: 'Front View' },
-      { id: '2', uri: 'https://cdn-icons-png.flaticon.com/512/3082/3082060.png', label: 'Back & Ingredients' },
-      { id: '3', uri: 'https://cdn-icons-png.flaticon.com/512/2553/2553673.png', label: 'Side Profile' },
-      { id: '4', uri: 'https://cdn-icons-png.flaticon.com/512/3655/3655589.png', label: 'Nutrition Facts & Seal' },
-    ];
+    const labels = ['Front View', 'Gallery View', 'Detail View', 'Package View'];
+    const resolved = resolveProductImages(
+      Array.isArray(prodItem?.images) ? prodItem.images : undefined,
+      typeof prodItem?.image === 'string' ? prodItem.image : undefined,
+    );
+    return resolved.map((uri, idx) => ({
+      id: String(idx),
+      uri,
+      label: labels[idx] ?? `Photo ${idx + 1}`,
+    }));
   };
 
   const gallery = getProductGallery(item);
@@ -193,7 +176,7 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
     navigation.push('ReviewsScreen', { item });
   };
 
-  const openSimilarProduct = (product: (typeof SIMILAR_PRODUCTS)[number]) => {
+  const openSimilarProduct = (product: any) => {
     similarCardRefs.current[product.id]?.measureInWindow((x, y, cardWidth, cardHeight) => {
       openProduct(
         { ...product, reviews: getProductReviews(product) },
@@ -205,10 +188,21 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
   const openShop = () => {
     navigation.push('ShopDetailsScreen', {
       shop: {
-        name: 'Green Valley Organic Mart',
-        address: 'Delaware · 1.2 km away',
+        id: item.store?.id,
+        slug: item.store?.slug,
+        name: item.store?.storeName || 'Local Store',
+        rating: item.store?.rating ?? 0,
+        isOpen: item.store?.isOpen ?? true,
+        address: 'Local Store',
       },
     });
+  };
+
+  const handleToggleFavorite = () => {
+    if (!item?.id) {
+      return;
+    }
+    toggleFavorite(item);
   };
 
   return (
@@ -218,11 +212,15 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
           <Icon name="chevron-left" size={24} color="#1a1a1a" />
         </TouchableOpacity>
         <LocalizedText style={styles.headerTitle}>Item Details</LocalizedText>
-        <TouchableOpacity style={styles.cartIconWrapper} activeOpacity={0.85} onPress={handleAddToCart}>
+        <TouchableOpacity
+          style={styles.cartIconWrapper}
+          activeOpacity={0.85}
+          onPress={() => navigation.navigate('CartScreen')}
+        >
           <View style={styles.cartButton}>
             <Icon name="shopping-bag" size={20} color="#1a1a1a" />
             <View style={styles.cartBadge}>
-              <LocalizedText style={styles.cartBadgeText}>2</LocalizedText>
+              <LocalizedText style={styles.cartBadgeText}>{String(itemCount)}</LocalizedText>
             </View>
           </View>
         </TouchableOpacity>
@@ -335,13 +333,29 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
             detailsLayoutY.current = event.nativeEvent.layout.y;
           }}
         >
+          {/* Brand & Category Pills */}
+          {(item.brand || item.category?.name) && (
+            <View style={styles.metaPillsRow}>
+              {item.brand ? (
+                <View style={styles.metaPill}>
+                  <LocalizedText style={styles.metaPillText}>{item.brand}</LocalizedText>
+                </View>
+              ) : null}
+              {item.category?.name ? (
+                <View style={styles.metaPill}>
+                  <LocalizedText style={styles.metaPillText}>{item.category.name}</LocalizedText>
+                </View>
+              ) : null}
+            </View>
+          )}
+
           {/* Product Name with Heart in Circular Button on the Right */}
           <View style={styles.nameAndFavoriteRow}>
             <LocalizedText style={styles.productName}>{item.name}</LocalizedText>
             <TouchableOpacity
               style={styles.favoriteCircleButton}
               activeOpacity={0.8}
-              onPress={() => setIsFavorite(!isFavorite)}
+              onPress={handleToggleFavorite}
             >
               <Icon
                 name="heart"
@@ -351,14 +365,44 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
             </TouchableOpacity>
           </View>
 
+          {/* Pack Size & Stock Status */}
+          <View style={styles.stockRow}>
+            {item.size ? (
+              <LocalizedText style={styles.packSizeText}>{item.size}</LocalizedText>
+            ) : null}
+            <View
+              style={[
+                styles.stockBadge,
+                item.inStock === false ? styles.outOfStockBadge : styles.inStockBadge,
+              ]}
+            >
+              <LocalizedText
+                style={[
+                  styles.stockBadgeText,
+                  item.inStock === false ? styles.outOfStockText : styles.inStockText,
+                ]}
+              >
+                {item.inStock === false
+                  ? 'Out of Stock'
+                  : item.availableQty !== undefined
+                    ? `In Stock · ${item.availableQty} left`
+                    : 'In Stock'}
+              </LocalizedText>
+            </View>
+          </View>
+
           {/* Price on Left, 4.5 Rating on Right Corner */}
           <View style={styles.priceAndRatingRow}>
             <View style={styles.priceContainer}>
               <LocalizedText style={styles.currentPrice}>{item.price}</LocalizedText>
               <LocalizedText style={styles.originalPrice}>{item.originalPrice}</LocalizedText>
-              <View style={styles.discountBadge}>
-                <LocalizedText style={styles.discountText}>10% OFF</LocalizedText>
-              </View>
+              {item.discountPct ? (
+                <View style={styles.discountBadge}>
+                  <LocalizedText style={styles.discountText}>
+                    {`${item.discountPct}% OFF`}
+                  </LocalizedText>
+                </View>
+              ) : null}
             </View>
 
             <TouchableOpacity
@@ -374,7 +418,7 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
           </View>
 
           <LocalizedText style={styles.descriptionText} numberOfLines={isDescriptionExpanded ? undefined : 2}>
-            {item.description || 'Lorem ipsum dolor sit amet, consectetur adipiscing elit. Orci, sem feugiat ut nullam nisl orci, volutpat, felis. Nunc elit, et mattis commodo condimentum tellus et. Carefully selected for freshness and quality, this product is a reliable choice for your everyday needs.'}
+            {item.description || 'Fresh quality product from your local store.'}
           </LocalizedText>
           <TouchableOpacity
             onPress={() => setIsDescriptionExpanded((expanded) => !expanded)}
@@ -385,6 +429,51 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
               {isDescriptionExpanded ? 'Read Less' : 'Read More'}
             </LocalizedText>
           </TouchableOpacity>
+
+          {/* Product Specifications */}
+          <LocalizedText style={styles.sectionTitle}>Product Details</LocalizedText>
+          <View style={styles.specsCard}>
+            {item.brand ? (
+              <View style={styles.specRow}>
+                <LocalizedText style={styles.specLabel}>Brand</LocalizedText>
+                <LocalizedText style={styles.specValue}>{item.brand}</LocalizedText>
+              </View>
+            ) : null}
+            {item.category?.name ? (
+              <View style={styles.specRow}>
+                <LocalizedText style={styles.specLabel}>Category</LocalizedText>
+                <LocalizedText style={styles.specValue}>{item.category.name}</LocalizedText>
+              </View>
+            ) : null}
+            {item.aisleKey ? (
+              <View style={styles.specRow}>
+                <LocalizedText style={styles.specLabel}>Aisle</LocalizedText>
+                <LocalizedText style={styles.specValue}>{item.aisleKey}</LocalizedText>
+              </View>
+            ) : null}
+            {item.size ? (
+              <View style={styles.specRow}>
+                <LocalizedText style={styles.specLabel}>Pack Size</LocalizedText>
+                <LocalizedText style={styles.specValue}>{item.size}</LocalizedText>
+              </View>
+            ) : null}
+            {item.sku ? (
+              <View style={styles.specRow}>
+                <LocalizedText style={styles.specLabel}>SKU</LocalizedText>
+                <LocalizedText style={styles.specValue}>{item.sku}</LocalizedText>
+              </View>
+            ) : null}
+            <View style={styles.specRow}>
+              <LocalizedText style={styles.specLabel}>Availability</LocalizedText>
+              <LocalizedText style={styles.specValue}>
+                {item.inStock === false
+                  ? 'Out of Stock'
+                  : item.availableQty !== undefined
+                    ? `${item.availableQty} units available`
+                    : 'In Stock'}
+              </LocalizedText>
+            </View>
+          </View>
 
           {/* Shop Section */}
           <LocalizedText style={styles.sectionTitle}>Shop</LocalizedText>
@@ -400,13 +489,19 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
                 <Icon name="shopping-bag" size={20} color="#258B3E" />
               </View>
               <View style={styles.shopInfo}>
-                <LocalizedText style={styles.shopName}>Green Valley Organic Mart</LocalizedText>
-                <LocalizedText style={styles.shopSubtext}>Delaware • 1.2 km away</LocalizedText>
+                <LocalizedText style={styles.shopName}>
+                  {item.store?.storeName || 'Green Valley Organic Mart'}
+                </LocalizedText>
+                <LocalizedText style={styles.shopSubtext}>
+                  {item.store?.isOpen === false ? 'Currently closed' : 'Open for delivery'}
+                </LocalizedText>
               </View>
             </View>
             <View style={styles.ratingBadge}>
               <Icon name="star" size={15} color="#1A632C" style={styles.ratingStarIcon} />
-              <LocalizedText style={styles.ratingBadgeText}>4.8 Rating</LocalizedText>
+              <LocalizedText style={styles.ratingBadgeText}>
+                {(item.store?.rating ?? 4.8).toFixed(1)} Rating
+              </LocalizedText>
             </View>
           </TouchableOpacity>
 
@@ -427,44 +522,54 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
                 <LocalizedText style={styles.seeAllReviews}>See all</LocalizedText>
               </TouchableOpacity>
             </View>
-            {productReviews.slice(0, 3).map((review) => (
-              <View key={review.id} style={styles.reviewItem}>
-                <View style={styles.reviewHeader}>
-                  <View style={styles.reviewerInfo}>
-                    <View style={styles.avatarPlaceholder}>
-                      <LocalizedText style={styles.avatarInitial}>{review.name.charAt(0)}</LocalizedText>
+            {productReviews.length === 0 ? (
+              <LocalizedText style={styles.emptyReviewsText}>
+                No reviews yet for this product.
+              </LocalizedText>
+            ) : (
+              productReviews.slice(0, 3).map((review) => (
+                <View key={review.id} style={styles.reviewItem}>
+                  <View style={styles.reviewHeader}>
+                    <View style={styles.reviewerInfo}>
+                      <View style={styles.avatarPlaceholder}>
+                        <LocalizedText style={styles.avatarInitial}>
+                          {review.name.charAt(0)}
+                        </LocalizedText>
+                      </View>
+                      <View>
+                        <LocalizedText style={styles.reviewerName}>{review.name}</LocalizedText>
+                        <LocalizedText style={styles.reviewDate}>{review.date}</LocalizedText>
+                      </View>
                     </View>
-                    <View>
-                      <LocalizedText style={styles.reviewerName}>{review.name}</LocalizedText>
-                      <LocalizedText style={styles.reviewDate}>{review.date}</LocalizedText>
+                    <View style={styles.starsContainer}>
+                      {[1, 2, 3, 4, 5].map((star) => (
+                        <Icon
+                          key={star}
+                          name="star"
+                          size={14}
+                          color={star <= review.rating ? '#258B3E' : '#dfe4e1'}
+                          style={styles.star}
+                        />
+                      ))}
                     </View>
                   </View>
-                  <View style={styles.starsContainer}>
-                    {[1, 2, 3, 4, 5].map((star) => (
-                      <Icon
-                        key={star}
-                        name="star"
-                        size={14}
-                        color={star <= review.rating ? '#258B3E' : '#dfe4e1'}
-                        style={styles.star}
-                      />
-                    ))}
-                  </View>
+                  {review.text ? (
+                    <LocalizedText style={styles.reviewText}>{review.text}</LocalizedText>
+                  ) : null}
+                  {review.images.length > 0 && (
+                    <View style={styles.reviewPhotos}>
+                      {review.images.slice(0, 2).map((image: string, index: number) => (
+                        <Image
+                          key={`${review.id}-preview-${index}`}
+                          source={{ uri: image }}
+                          style={styles.reviewPhoto}
+                        />
+                      ))}
+                    </View>
+                  )}
                 </View>
-                <LocalizedText style={styles.reviewText}>{review.text}</LocalizedText>
-                {review.images.length > 0 && (
-                  <View style={styles.reviewPhotos}>
-                    {review.images.slice(0, 2).map((image, index) => (
-                      <Image
-                        key={`${review.id}-preview-${index}`}
-                        source={{ uri: image }}
-                        style={styles.reviewPhoto}
-                      />
-                    ))}
-                  </View>
-                )}
-              </View>
-            ))}
+              ))
+            )}
 
             <TouchableOpacity
               style={styles.seeAllButton}
@@ -472,7 +577,9 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
               activeOpacity={0.75}
               accessibilityRole="button"
             >
-              <LocalizedText style={styles.seeAllButtonText}>See all {productReviews.length} reviews</LocalizedText>
+              <LocalizedText style={styles.seeAllButtonText}>
+                See all {reviewSummary?.count ?? productReviews.length} reviews
+              </LocalizedText>
               <Icon name="arrow-right" size={16} color="#258B3E" />
             </TouchableOpacity>
           </View>
@@ -480,7 +587,7 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
           {/* Similar Products */}
           <LocalizedText style={styles.sectionTitle}>Similar Products</LocalizedText>
           <View style={styles.similarProductsGrid}>
-            {SIMILAR_PRODUCTS.map(prod => (
+            {similarProducts.map(prod => (
               <View
                 key={prod.id} 
                 ref={(ref) => {
@@ -556,14 +663,19 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingVertical: 12,
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    backgroundColor: '#ffffff',
+    borderBottomWidth: 1,
+    borderBottomColor: '#f1f3f2',
   },
   headerIcon: {
-    width: 40,
-    height: 40,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#f6f8f7',
     justifyContent: 'center',
-    alignItems: 'flex-start',
+    alignItems: 'center',
   },
   headerTitle: {
     fontSize: 18,
@@ -726,6 +838,85 @@ const styles = StyleSheet.create({
     color: '#258B3E',
     fontSize: 11,
     fontFamily: 'Poppins-Bold',
+  },
+  metaPillsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 8,
+  },
+  metaPill: {
+    backgroundColor: '#f2f8f5',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  metaPillText: {
+    fontSize: 11,
+    fontFamily: 'Poppins-SemiBold',
+    color: '#258B3E',
+  },
+  stockRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 8,
+  },
+  packSizeText: {
+    fontSize: 13,
+    fontFamily: 'Poppins-Medium',
+    color: '#666666',
+  },
+  stockBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  inStockBadge: {
+    backgroundColor: 'rgba(37, 139, 62, 0.12)',
+  },
+  outOfStockBadge: {
+    backgroundColor: 'rgba(239, 68, 68, 0.12)',
+  },
+  stockBadgeText: {
+    fontSize: 11,
+    fontFamily: 'Poppins-SemiBold',
+  },
+  inStockText: {
+    color: '#258B3E',
+  },
+  outOfStockText: {
+    color: '#dc2626',
+  },
+  specsCard: {
+    backgroundColor: '#f8faf9',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: '#edf2ef',
+  },
+  specRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 6,
+  },
+  specLabel: {
+    fontSize: 13,
+    fontFamily: 'Poppins-Regular',
+    color: '#7a7a7a',
+  },
+  specValue: {
+    fontSize: 13,
+    fontFamily: 'Poppins-SemiBold',
+    color: '#1a1a1a',
+  },
+  emptyReviewsText: {
+    fontSize: 13,
+    fontFamily: 'Poppins-Regular',
+    color: '#7a7a7a',
+    marginBottom: 12,
   },
   ratingBadge: {
     flexDirection: 'row',

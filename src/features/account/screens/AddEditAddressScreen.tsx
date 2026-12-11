@@ -5,20 +5,40 @@ import { View, StyleSheet, ScrollView, StatusBar, Animated, Platform, KeyboardAv
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useAuth } from '../../auth/context/AuthContext';
+import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
+import { ApiError } from '../../../shared/api/apiClient';
+import { addressApi } from '../services/addressApi';
+import { isValidPhoneNumber, isValidPincode } from '../../auth/utils/authValidation';
 
 const ADDRESS_TYPES = ['Home', 'Work', 'Other'];
 
 const AddEditAddressScreen = ({ route, navigation }: any) => {
   const insets = useSafeAreaInsets();
+  const { isAuthenticated, user } = useAuth();
+  const isCustomer = isAuthenticated && user?.role === 'customer';
+  const { showDialog, showToast } = useFeedback();
   const isEdit = route?.params?.mode === 'edit';
   const existing = route?.params?.address || null;
+  const raw = existing?.raw || null;
 
-  const [type, setType] = useState(existing?.type || 'Home');
-  const [name, setName] = useState(existing?.name || '');
-  const [phone, setPhone] = useState(existing?.phone || '');
-  const [addressLine, setAddressLine] = useState(existing?.address || '');
-  const [landmark, setLandmark] = useState(existing?.landmark || '');
-  const [isDefault, setIsDefault] = useState(existing?.isDefault || false);
+  const [type, setType] = useState(raw?.label || existing?.type || 'Home');
+  const [name, setName] = useState(existing?.name || user?.name || '');
+  const [phone, setPhone] = useState(
+    (raw?.phone || existing?.phone || user?.phone || '').replace(/\D/g, '').slice(-10),
+  );
+  const [addressLine, setAddressLine] = useState(raw?.line1 || existing?.address || '');
+  const [landmark, setLandmark] = useState(raw?.line2 || existing?.landmark || '');
+  const [city, setCity] = useState(raw?.city || '');
+  const [stateName, setStateName] = useState(raw?.state || '');
+  const [pincode, setPincode] = useState(raw?.pincode || '');
+  const [coords, setCoords] = useState<{ lat: number; lng: number }>({
+    lat: raw?.lat ?? 12.9302,
+    lng: raw?.lng ?? 77.6201,
+  });
+  const [pincodeHint, setPincodeHint] = useState('');
+  const [isDefault, setIsDefault] = useState(raw?.isDefault ?? existing?.isDefault ?? false);
+  const [isSaving, setIsSaving] = useState(false);
 
   // Animations
   const headerAnim = useRef(new Animated.Value(0)).current;
@@ -46,9 +66,91 @@ const AddEditAddressScreen = ({ route, navigation }: any) => {
     ]).start();
   }, []);
 
-  const handleSave = () => {
-    // Validate & save logic here
-    navigation.goBack();
+  useEffect(() => {
+    const trimmed = pincode.trim();
+    if (!isValidPincode(trimmed)) {
+      setPincodeHint('');
+      return;
+    }
+    let active = true;
+    addressApi
+      .resolvePincode(trimmed)
+      .then((res) => {
+        if (!active) return;
+        setCity(res.city);
+        setCoords({ lat: res.lat, lng: res.lng });
+        setPincodeHint(`Serviceable area: ${res.city}`);
+      })
+      .catch((error) => {
+        if (!active) return;
+        setPincodeHint(
+          error instanceof ApiError
+            ? error.message
+            : 'Unable to verify pincode serviceability.',
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, [pincode]);
+
+  const handleSave = async () => {
+    if (!isValidPhoneNumber(phone)) {
+      showDialog('Check phone number', 'Enter a valid 10-digit phone number.');
+      return;
+    }
+    if (addressLine.trim().length < 3) {
+      showDialog('Check address', 'Enter your street/building address (at least 3 characters).');
+      return;
+    }
+    if (city.trim().length < 2) {
+      showDialog('Check city', 'Enter a valid city name.');
+      return;
+    }
+    if (stateName.trim().length > 0 && stateName.trim().length < 2) {
+      showDialog('Check state', 'State must be at least 2 characters if provided.');
+      return;
+    }
+    if (!isValidPincode(pincode)) {
+      showDialog('Check pincode', 'Enter a valid 6-digit pincode.');
+      return;
+    }
+
+    if (!isCustomer) {
+      navigation.goBack();
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      const payload = {
+        label: type,
+        line1: addressLine.trim(),
+        line2: landmark.trim() || undefined,
+        city: city.trim(),
+        ...(stateName.trim() ? { state: stateName.trim() } : {}),
+        pincode: pincode.trim(),
+        lat: coords.lat,
+        lng: coords.lng,
+        phone: phone.trim(),
+        isDefault,
+      };
+
+      if (isEdit && existing?.id) {
+        await addressApi.updateAddress(existing.id, payload);
+        showToast('Address updated', 'success');
+      } else {
+        await addressApi.createAddress(payload);
+        showToast('Address saved', 'success');
+      }
+      navigation.goBack();
+    } catch (error) {
+      const message =
+        error instanceof ApiError ? error.message : 'Unable to save address.';
+      showDialog('Save failed', message);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -87,7 +189,7 @@ const AddEditAddressScreen = ({ route, navigation }: any) => {
 
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <ScrollView
           showsVerticalScrollIndicator={false}
@@ -147,16 +249,17 @@ const AddEditAddressScreen = ({ route, navigation }: any) => {
             </View>
 
             {/* Phone */}
-            <LocalizedText style={styles.label}>Phone Number</LocalizedText>
+            <LocalizedText style={styles.label}>10-Digit Phone Number</LocalizedText>
             <View style={styles.inputWrapper}>
               <Icon name="phone" size={18} color="#9e9e9e" style={styles.inputIcon} />
               <LocalizedTextInput
                 style={styles.input}
-                placeholder="Enter phone number"
+                placeholder="9876543210"
                 placeholderTextColor="#9e9e9e"
                 keyboardType="phone-pad"
+                maxLength={10}
                 value={phone}
-                onChangeText={setPhone}
+                onChangeText={(value) => setPhone(value.replace(/\D/g, '').slice(0, 10))}
               />
             </View>
 
@@ -186,6 +289,50 @@ const AddEditAddressScreen = ({ route, navigation }: any) => {
                 placeholderTextColor="#9e9e9e"
                 value={landmark}
                 onChangeText={setLandmark}
+              />
+            </View>
+
+            {/* Pincode */}
+            <LocalizedText style={styles.label}>6-Digit Pincode</LocalizedText>
+            <View style={styles.inputWrapper}>
+              <Icon name="hash" size={18} color="#9e9e9e" style={styles.inputIcon} />
+              <LocalizedTextInput
+                style={styles.input}
+                placeholder="e.g. 560034"
+                placeholderTextColor="#9e9e9e"
+                keyboardType="number-pad"
+                maxLength={6}
+                value={pincode}
+                onChangeText={(value) => setPincode(value.replace(/\D/g, '').slice(0, 6))}
+              />
+            </View>
+            {pincodeHint ? (
+              <LocalizedText style={styles.pincodeHint}>{pincodeHint}</LocalizedText>
+            ) : null}
+
+            {/* City */}
+            <LocalizedText style={styles.label}>City</LocalizedText>
+            <View style={styles.inputWrapper}>
+              <Icon name="map" size={18} color="#9e9e9e" style={styles.inputIcon} />
+              <LocalizedTextInput
+                style={styles.input}
+                placeholder="Enter city"
+                placeholderTextColor="#9e9e9e"
+                value={city}
+                onChangeText={setCity}
+              />
+            </View>
+
+            {/* State (Optional) */}
+            <LocalizedText style={styles.label}>State (Optional)</LocalizedText>
+            <View style={styles.inputWrapper}>
+              <Icon name="map-pin" size={18} color="#9e9e9e" style={styles.inputIcon} />
+              <LocalizedTextInput
+                style={styles.input}
+                placeholder="Enter state"
+                placeholderTextColor="#9e9e9e"
+                value={stateName}
+                onChangeText={setStateName}
               />
             </View>
 
@@ -221,9 +368,14 @@ const AddEditAddressScreen = ({ route, navigation }: any) => {
             },
           ]}
         >
-          <TouchableOpacity style={styles.saveBtn} activeOpacity={0.85} onPress={handleSave}>
+          <TouchableOpacity
+            style={styles.saveBtn}
+            activeOpacity={0.85}
+            disabled={isSaving}
+            onPress={handleSave}
+          >
             <LocalizedText style={styles.saveBtnText}>
-              {isEdit ? 'Update Address' : 'Save Address'}
+              {isSaving ? 'Saving...' : isEdit ? 'Update Address' : 'Save Address'}
             </LocalizedText>
           </TouchableOpacity>
         </Animated.View>
@@ -370,6 +522,13 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontFamily: 'Poppins-Bold',
     color: '#ffffff',
+  },
+  pincodeHint: {
+    fontSize: 12,
+    fontFamily: 'Poppins-Medium',
+    color: '#258B3E',
+    marginTop: 4,
+    marginBottom: 4,
   },
 });
 

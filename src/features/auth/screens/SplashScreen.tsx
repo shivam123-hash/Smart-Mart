@@ -3,13 +3,16 @@ import LocalizedText from '../../../shared/i18n/LocalizedText';
 import { StyleSheet, Image, Animated, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import ImagePath from '../../../shared/constants/ImagePath';
+import { useAuth } from '../context/AuthContext';
 
 const SplashScreen = ({ navigation }: any) => {
     const insets = useSafeAreaInsets();
+    const { restore } = useAuth();
     const moveAnim = useRef(new Animated.Value(0)).current;
     const fadeAnim = useRef(new Animated.Value(0)).current;
 
     useEffect(() => {
+        let mounted = true;
         Animated.sequence([
             Animated.delay(500), // wait half a second before starting
             Animated.parallel([
@@ -26,12 +29,31 @@ const SplashScreen = ({ navigation }: any) => {
             ]),
         ]).start();
 
-        const timer = setTimeout(() => {
-            navigation.replace('OnBoardingScreen');
-        }, 3500);
+        const minSplashDelay = new Promise<void>((resolve) => {
+            setTimeout(resolve, 1500);
+        });
+        const restoreWithCap = Promise.race([
+            restore().catch(() => null),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 2200)),
+        ]);
 
-        return () => clearTimeout(timer);
-    }, [navigation, moveAnim, fadeAnim]);
+        Promise.all([restoreWithCap, minSplashDelay]).then(([restoredUser]) => {
+            if (!mounted) {
+                return;
+            }
+            if (restoredUser?.role === 'customer') {
+                navigation.replace('MainNavigation');
+            } else if (restoredUser?.role === 'delivery') {
+                navigation.replace('DeliveryNavigation');
+            } else {
+                navigation.replace('OnBoardingScreen');
+            }
+        });
+
+        return () => {
+            mounted = false;
+        };
+    }, [navigation, moveAnim, fadeAnim, restore]);
 
     return (
         <View style={[styles.container, { paddingTop: insets.top }]}>

@@ -52,6 +52,32 @@ const createApp = ({ razorpay, keyId, keySecret }) => {
     }
   });
 
+  app.post('/api/payments/test-order', paymentRateLimit, async (request, response) => {
+    const amountPaise = Number(request.body?.amountPaise);
+    if (!Number.isInteger(amountPaise) || amountPaise < 100) {
+      response.status(400).json({ error: 'amountPaise must be an integer >= 100 (₹1.00).' });
+      return;
+    }
+    try {
+      const receipt = crypto.randomUUID().replaceAll('-', '').slice(0, 32);
+      const order = await razorpay.orders.create({
+        amount: amountPaise,
+        currency: CURRENCY,
+        receipt,
+      });
+
+      response.status(201).json({
+        orderId: order.id,
+        amount: order.amount,
+        currency: order.currency,
+        keyId,
+      });
+    } catch {
+      console.error('Razorpay test order creation failed.');
+      response.status(502).json({ error: 'Unable to create a Razorpay test order.' });
+    }
+  });
+
   app.post('/api/payments/verify', paymentRateLimit, async (request, response) => {
     const { orderId, paymentId, signature } = request.body ?? {};
     if (

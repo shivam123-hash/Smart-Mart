@@ -4,42 +4,58 @@ import { View, StyleSheet, ScrollView, StatusBar, Animated, Platform, Easing, Mo
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useAuth } from '../../auth/context/AuthContext';
+import { ListRowsSkeleton } from '../../../shared/components/ShimmerSkeleton';
+import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
+import { ApiError } from '../../../shared/api/apiClient';
+import { addressApi, type AddressView } from '../services/addressApi';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 
-const INITIAL_ADDRESSES = [
-  {
-    id: '1',
-    type: 'Home',
-    name: 'John Doe',
-    phone: '+1 202 555 0147',
-    address: '6391 Elgin St. Celina, Delaware 10299',
-    isDefault: true,
-  },
-  {
-    id: '2',
-    type: 'Work',
-    name: 'John Doe',
-    phone: '+1 202 555 0147',
-    address: '1901 Thornridge Cir. Shiloh, Hawaii 81063',
-    isDefault: false,
-  },
-  {
-    id: '3',
-    type: 'Other',
-    name: 'John Doe',
-    phone: '+1 202 555 0198',
-    address: '2464 Royal Ln. Mesa, New Jersey 45463',
-    isDefault: false,
-  },
-];
+const INITIAL_ADDRESSES: any[] = [];
 
 const AddressScreen = ({ navigation }: any) => {
   const insets = useSafeAreaInsets();
-  const [addresses, setAddresses] = useState(INITIAL_ADDRESSES);
-  const [selectedId, setSelectedId] = useState(
-    INITIAL_ADDRESSES.find((a) => a.isDefault)?.id || '1'
-  );
+  const { isAuthenticated, user } = useAuth();
+  const isCustomer = isAuthenticated && user?.role === 'customer';
+  const { showDialog, showToast } = useFeedback();
+  const [addresses, setAddresses] = useState<any[]>(INITIAL_ADDRESSES);
+  const [loadingAddresses, setLoadingAddresses] = useState(isCustomer);
+  const [selectedId, setSelectedId] = useState('');
+  const [isSavingDefault, setIsSavingDefault] = useState(false);
+
+  const loadAddresses = React.useCallback(async () => {
+    if (!isCustomer) {
+      return;
+    }
+    try {
+      const list = await addressApi.listAddresses();
+      const mapped = list.map((addr: AddressView) => ({
+        id: addr.id,
+        type: addr.label || 'Home',
+        name: user?.name || 'Customer',
+        phone: addr.phone,
+        address: [addr.line1, addr.line2, addr.city, addr.pincode].filter(Boolean).join(', '),
+        isDefault: addr.isDefault,
+        raw: addr,
+      }));
+      setAddresses(mapped);
+      if (mapped.length > 0) {
+        const def = mapped.find((a) => a.isDefault) ?? mapped[0];
+        setSelectedId(def.id);
+      }
+    } catch {
+      // Keep existing state if offline
+    } finally {
+      setLoadingAddresses(false);
+    }
+  }, [isCustomer, user?.name]);
+
+  useEffect(() => {
+    loadAddresses();
+    const unsubscribe = navigation.addListener('focus', loadAddresses);
+    return unsubscribe;
+  }, [loadAddresses, navigation]);
 
   // Sheets state
   const [showCurrentLocation, setShowCurrentLocation] = useState(false);
@@ -54,7 +70,7 @@ const AddressScreen = ({ navigation }: any) => {
   const bottomBarAnim = useRef(new Animated.Value(0)).current;
 
   const itemAnims = useRef(
-    INITIAL_ADDRESSES.map(() => ({
+    Array.from({ length: 10 }, () => ({
       opacity: new Animated.Value(0),
       translateY: new Animated.Value(30),
       scale: new Animated.Value(0.94),
@@ -224,7 +240,7 @@ const AddressScreen = ({ navigation }: any) => {
     setSelectedId(id);
   };
 
-  const handleSetDefault = (id: string) => {
+  const handleSetDefault = async (id: string) => {
     setAddresses((prev) =>
       prev.map((addr) => ({
         ...addr,
@@ -232,6 +248,13 @@ const AddressScreen = ({ navigation }: any) => {
       }))
     );
     setSelectedId(id);
+    if (isCustomer) {
+      try {
+        await addressApi.updateAddress(id, { isDefault: true });
+      } catch {
+        // Ignore network error; confirmLocation will retry
+      }
+    }
   };
 
   const openDeleteSheet = (item: any) => {
@@ -239,11 +262,24 @@ const AddressScreen = ({ navigation }: any) => {
     setShowDeleteSheet(true);
   };
 
-  const confirmDelete = () => {
+  const confirmDelete = async () => {
     if (!addressToDelete) return;
     const id = addressToDelete.id;
     const index = addresses.findIndex((a) => a.id === id);
     if (index === -1) return;
+
+    if (isCustomer) {
+      try {
+        await addressApi.deleteAddress(id);
+        showToast('Address deleted', 'info');
+      } catch (error) {
+        const message =
+          error instanceof ApiError ? error.message : 'Unable to delete address.';
+        showDialog('Delete failed', message);
+        setShowDeleteSheet(false);
+        return;
+      }
+    }
 
     setShowDeleteSheet(false);
 
@@ -352,9 +388,9 @@ const AddressScreen = ({ navigation }: any) => {
                 <Icon name="navigation" size={18} color="#258B3E" />
               </View>
               <View>
-                <LocalizedText style={styles.currentLocationTitle}>Use Current Location</LocalizedText>
+                <LocalizedText style={styles.currentLocationTitle}>Add New Delivery Address</LocalizedText>
                 <LocalizedText style={styles.currentLocationSubtitle}>
-                  Fetching your location...
+                  Enter pincode to auto-detect serviceable city
                 </LocalizedText>
               </View>
             </View>
@@ -383,14 +419,24 @@ const AddressScreen = ({ navigation }: any) => {
         </Animated.Text>
 
         {/* Address Cards */}
-        {addresses.map((item, index) => {
+        {loadingAddresses && addresses.length === 0 ? (
+          <ListRowsSkeleton count={3} />
+        ) : addresses.length === 0 ? (
+          <View style={styles.emptyAddressesCard}>
+            <Icon name="map-pin" size={24} color="#258B3E" />
+            <LocalizedText style={styles.emptyAddressesTitle}>No saved addresses yet</LocalizedText>
+            <LocalizedText style={styles.emptyAddressesSubtitle}>
+              Tap Add New Address below to save a delivery location.
+            </LocalizedText>
+          </View>
+        ) : addresses.map((item, index) => {
           const isSelected = selectedId === item.id;
           const anim = itemAnims[index] || {
-            opacity: new Animated.Value(1),
-            translateY: new Animated.Value(0),
-            scale: new Animated.Value(1),
+            opacity: sectionTitleAnim,
+            translateY: currentLocSlide,
+            scale: sectionTitleAnim,
           };
-          const scaleAnim = selectionScales[item.id] || new Animated.Value(1);
+          const scaleAnim = selectionScales[item.id] || sectionTitleAnim;
 
           return (
             <Animated.View
@@ -534,7 +580,27 @@ const AddressScreen = ({ navigation }: any) => {
         <TouchableOpacity
           style={styles.confirmBtn}
           activeOpacity={0.85}
-          onPress={() => navigation.goBack()}
+          disabled={isSavingDefault}
+          onPress={async () => {
+            if (isCustomer && selectedId) {
+              setIsSavingDefault(true);
+              try {
+                await addressApi.updateAddress(selectedId, { isDefault: true });
+                showToast('Default delivery address updated', 'success');
+              } catch (error) {
+                const message =
+                  error instanceof ApiError
+                    ? error.message
+                    : 'Unable to set default address.';
+                showDialog('Update failed', message);
+                setIsSavingDefault(false);
+                return;
+              } finally {
+                setIsSavingDefault(false);
+              }
+            }
+            navigation.goBack();
+          }}
         >
           <LocalizedText style={styles.confirmBtnText}>Confirm Location</LocalizedText>
         </TouchableOpacity>
@@ -1009,6 +1075,30 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontFamily: 'Poppins-Medium',
     color: '#7a7a7a',
+  },
+  emptyAddressesCard: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 28,
+    paddingHorizontal: 20,
+    borderRadius: 18,
+    backgroundColor: '#f6faf7',
+    borderWidth: 1,
+    borderColor: '#e4efe7',
+    marginTop: 8,
+  },
+  emptyAddressesTitle: {
+    marginTop: 10,
+    fontSize: 15,
+    fontFamily: 'Poppins-SemiBold',
+    color: '#1a1a1a',
+  },
+  emptyAddressesSubtitle: {
+    marginTop: 4,
+    fontSize: 13,
+    fontFamily: 'Poppins-Regular',
+    color: '#6b7280',
+    textAlign: 'center',
   },
 });
 

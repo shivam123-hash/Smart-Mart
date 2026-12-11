@@ -1,9 +1,15 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { View, StyleSheet, ScrollView, StatusBar, Animated, Easing, LayoutAnimation, Platform, UIManager } from 'react-native';
+import { View, StyleSheet, ScrollView, StatusBar, Animated, Easing, LayoutAnimation, Platform, UIManager, RefreshControl } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useAuth } from '../../auth/context/AuthContext';
+import { ListRowsSkeleton } from '../../../shared/components/ShimmerSkeleton';
+import { AnimatedCardEntrance } from '../../../shared/components/AnimatedCardEntrance';
+import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
+import { ApiError } from '../../../shared/api/apiClient';
+import { mapNotificationRow, notificationsApi } from '../services/notificationsApi';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);
@@ -32,92 +38,120 @@ const FILTERS: { id: FilterId; label: string }[] = [
   { id: 'system', label: 'System' },
 ];
 
-const INITIAL_NOTIFICATIONS: NotificationItem[] = [
-  {
-    id: '1',
-    type: 'order',
-    title: 'Order out for delivery',
-    message: 'Your order ORD-78395 is on the way and will arrive in 25-30 mins.',
-    time: '10 min ago',
-    group: 'Today',
-    read: false,
-    icon: 'truck',
-    color: '#4A90E2',
-    orderId: 'ORD-78395',
-  },
-  {
-    id: '2',
-    type: 'offer',
-    title: 'Flat 20% off on fresh fruits',
-    message: 'Use code FRESH20 on orders above ₹15. Valid till tonight.',
-    time: '1 hr ago',
-    group: 'Today',
-    read: false,
-    icon: 'tag',
-    color: '#F39C12',
-  },
-  {
-    id: '3',
-    type: 'order',
-    title: 'Order confirmed',
-    message: 'We have received your order ORD-78395 and started preparing it.',
-    time: '2 hr ago',
-    group: 'Today',
-    read: true,
-    icon: 'check-circle',
-    color: '#258B3E',
-    orderId: 'ORD-78395',
-  },
-  {
-    id: '4',
-    type: 'order',
-    title: 'Order delivered',
-    message: 'ORD-78421 was delivered. Tap to reorder your items.',
-    time: 'Yesterday',
-    group: 'Earlier',
-    read: true,
-    icon: 'package',
-    color: '#258B3E',
-    orderId: 'ORD-78421',
-  },
-  {
-    id: '5',
-    type: 'system',
-    title: 'Payment method added',
-    message: 'Your Visa ending in 4242 was saved successfully.',
-    time: 'Yesterday',
-    group: 'Earlier',
-    read: true,
-    icon: 'credit-card',
-    color: '#9B59B6',
-  },
-  {
-    id: '6',
-    type: 'offer',
-    title: 'Weekend grocery sale',
-    message: 'Save up to 30% on staples, dals and household essentials.',
-    time: '2 days ago',
-    group: 'Earlier',
-    read: true,
-    icon: 'gift',
-    color: '#FF6B6B',
-  },
-  {
-    id: '7',
-    type: 'system',
-    title: 'Security tip',
-    message: 'Never share your OTP or card details with anyone.',
-    time: '3 days ago',
-    group: 'Earlier',
-    read: true,
-    icon: 'shield',
-    color: '#1ABC9C',
-  },
-];
+const INITIAL_NOTIFICATIONS: NotificationItem[] = [];
+
+const NotificationRowItem = ({
+  item,
+  index,
+  isLast,
+  onPress,
+  onRemove,
+}: {
+  item: NotificationItem;
+  index: number;
+  isLast: boolean;
+  onPress: (item: NotificationItem) => void;
+  onRemove: (id: string) => void;
+}) => {
+  const exitProgress = useRef(new Animated.Value(0)).current;
+  const removingRef = useRef(false);
+
+  const handleRemovePress = () => {
+    if (removingRef.current) return;
+    removingRef.current = true;
+    Animated.timing(exitProgress, {
+      toValue: 1,
+      duration: 220,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start(({ finished }) => {
+      if (finished) {
+        onRemove(item.id);
+      }
+    });
+  };
+
+  return (
+    <AnimatedCardEntrance index={index}>
+      <Animated.View
+        style={{
+          opacity: exitProgress.interpolate({
+            inputRange: [0, 1],
+            outputRange: [1, 0],
+          }),
+          transform: [
+            {
+              translateX: exitProgress.interpolate({
+                inputRange: [0, 1],
+                outputRange: [0, 72],
+              }),
+            },
+            {
+              scale: exitProgress.interpolate({
+                inputRange: [0, 1],
+                outputRange: [1, 0.92],
+              }),
+            },
+          ],
+        }}
+      >
+        <TouchableOpacity
+          style={[
+            styles.item,
+            !item.read && styles.itemUnread,
+            !isLast && styles.itemDivider,
+          ]}
+          activeOpacity={0.75}
+          onPress={() => onPress(item)}
+        >
+          <View
+            style={[
+              styles.iconWrapper,
+              { backgroundColor: `${item.color}15` },
+            ]}
+          >
+            <Icon name={item.icon as any} size={20} color={item.color} />
+          </View>
+
+          <View style={styles.textWrapper}>
+            <View style={styles.titleRow}>
+              <LocalizedText
+                style={[styles.itemTitle, item.read && styles.itemTitleRead]}
+                numberOfLines={1}
+              >
+                {item.title}
+              </LocalizedText>
+              {!item.read && <View style={styles.unreadDot} />}
+            </View>
+            <LocalizedText style={styles.itemMessage} numberOfLines={2}>
+              {item.message}
+            </LocalizedText>
+            <LocalizedText style={styles.itemTime}>{item.time}</LocalizedText>
+          </View>
+
+          <TouchableOpacity
+            onPress={handleRemovePress}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            style={styles.removeBtn}
+          >
+            <Icon name="x" size={16} color="#c0c0c0" />
+          </TouchableOpacity>
+        </TouchableOpacity>
+      </Animated.View>
+    </AnimatedCardEntrance>
+  );
+};
 
 const NotificationsScreen = ({ navigation }: any) => {
   const insets = useSafeAreaInsets();
-  const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
+  const { isAuthenticated } = useAuth();
+  const { showToast } = useFeedback();
+  const [notifications, setNotifications] = useState<NotificationItem[]>(
+    isAuthenticated ? [] : INITIAL_NOTIFICATIONS,
+  );
+  const [loading, setLoading] = useState(isAuthenticated);
+  const [refreshing, setRefreshing] = useState(false);
+  const [serverUnreadCount, setServerUnreadCount] = useState<number | null>(null);
   const [filter, setFilter] = useState<FilterId>('all');
 
   // Animations
@@ -160,9 +194,42 @@ const NotificationsScreen = ({ navigation }: any) => {
       })
     );
     Animated.stagger(40, anims).start();
-  }, []);
+  }, [filterAnim, headerAnim, itemAnims, listAnim]);
 
-  const unreadCount = notifications.filter((n) => !n.read).length;
+  const loadNotifications = useCallback(async (isRefresh = false) => {
+    if (!isAuthenticated) {
+      setNotifications(INITIAL_NOTIFICATIONS);
+      setServerUnreadCount(null);
+      return;
+    }
+    if (isRefresh) {
+      setRefreshing(true);
+    }
+    try {
+      const [listRes, unreadRes] = await Promise.all([
+        notificationsApi.listNotifications({ limit: 30 }),
+        notificationsApi.getUnreadCount().catch(() => null),
+      ]);
+      setNotifications((listRes.data || []).map(mapNotificationRow));
+      setServerUnreadCount(unreadRes ? unreadRes.count : null);
+    } catch (error) {
+      const msg = error instanceof ApiError ? error.message : 'Could not load notifications';
+      showToast(msg, 'error');
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [isAuthenticated, showToast]);
+
+  useEffect(() => {
+    loadNotifications(false);
+    const unsubscribe = navigation?.addListener?.('focus', () => {
+      loadNotifications(false);
+    });
+    return unsubscribe;
+  }, [loadNotifications, navigation]);
+
+  const unreadCount = serverUnreadCount ?? notifications.filter((n) => !n.read).length;
 
   const filtered = useMemo(
     () => notifications.filter((n) => filter === 'all' || n.type === filter),
@@ -207,7 +274,7 @@ const NotificationsScreen = ({ navigation }: any) => {
       pulse.start();
       return () => pulse.stop();
     }
-  }, [filtered.length]);
+  }, [bellPulse, emptyAnim, filtered.length]);
 
   const animateLayout = () =>
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
@@ -220,25 +287,58 @@ const NotificationsScreen = ({ navigation }: any) => {
   const markAllRead = () => {
     if (unreadCount === 0) return;
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    setServerUnreadCount(0);
+    if (isAuthenticated) {
+      notificationsApi.markAllRead().catch(() => {
+        showToast('Could not mark all notifications as read', 'error');
+      });
+    }
   };
 
   const handlePress = (item: NotificationItem) => {
-    setNotifications((prev) =>
-      prev.map((n) => (n.id === item.id ? { ...n, read: true } : n))
-    );
+    if (!item.read) {
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === item.id ? { ...n, read: true } : n))
+      );
+      setServerUnreadCount((prev) => (prev !== null ? Math.max(0, prev - 1) : null));
+      if (isAuthenticated) {
+        notificationsApi.markRead(item.id).catch(() => {});
+      }
+    }
     if (item.type === 'order' && item.orderId) {
-      navigation.navigate('TrackOrderScreen', { order: { id: item.orderId } });
+      navigation.navigate('TrackOrderScreen', {
+        order: { id: item.orderId, orderId: item.orderId },
+      });
     }
   };
 
   const removeNotification = (id: string) => {
     animateLayout();
+    const target = notifications.find((n) => n.id === id);
     setNotifications((prev) => prev.filter((n) => n.id !== id));
+    if (target && !target.read) {
+      setServerUnreadCount((prev) => (prev !== null ? Math.max(0, prev - 1) : null));
+    }
+    if (isAuthenticated) {
+      notificationsApi.deleteNotification(id).catch(() => {});
+    }
   };
 
   const clearAll = () => {
-    animateLayout();
-    setNotifications([]);
+    Animated.timing(listAnim, {
+      toValue: 0,
+      duration: 200,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start(() => {
+      animateLayout();
+      setNotifications([]);
+      setServerUnreadCount(0);
+      listAnim.setValue(1);
+    });
+    if (isAuthenticated) {
+      notificationsApi.clearAllNotifications().catch(() => {});
+    }
   };
 
   // Entrance anim lookup (new items fall back to fully visible)
@@ -292,6 +392,14 @@ const NotificationsScreen = ({ navigation }: any) => {
 
       <ScrollView
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => loadNotifications(true)}
+            colors={['#258B3E']}
+            tintColor="#258B3E"
+          />
+        }
         contentContainerStyle={[
           styles.scrollContent,
           { paddingBottom: insets.bottom + 30 },
@@ -364,8 +472,13 @@ const NotificationsScreen = ({ navigation }: any) => {
           })}
         </Animated.View>
 
+        {/* Loading Skeleton */}
+        {loading && notifications.length === 0 ? (
+          <ListRowsSkeleton count={5} />
+        ) : null}
+
         {/* Empty State */}
-        {filtered.length === 0 && (
+        {!loading && filtered.length === 0 && (
           <Animated.View
             style={[
               styles.emptyWrapper,
@@ -423,74 +536,16 @@ const NotificationsScreen = ({ navigation }: any) => {
             </Animated.Text>
 
             <View style={styles.card}>
-              {group.data.map((item, index) => {
-                const anim = getAnim(item.id);
-                const isLast = index === group.data.length - 1;
-
-                return (
-                  <Animated.View
-                    key={item.id}
-                    style={
-                      anim
-                        ? {
-                            opacity: anim,
-                            transform: [
-                              {
-                                translateX: anim.interpolate({
-                                  inputRange: [0, 1],
-                                  outputRange: [-20, 0],
-                                }),
-                              },
-                            ],
-                          }
-                        : undefined
-                    }
-                  >
-                    <TouchableOpacity
-                      style={[
-                        styles.item,
-                        !item.read && styles.itemUnread,
-                        !isLast && styles.itemDivider,
-                      ]}
-                      activeOpacity={0.75}
-                      onPress={() => handlePress(item)}
-                    >
-                      <View
-                        style={[
-                          styles.iconWrapper,
-                          { backgroundColor: `${item.color}15` },
-                        ]}
-                      >
-                        <Icon name={item.icon as any} size={20} color={item.color} />
-                      </View>
-
-                      <View style={styles.textWrapper}>
-                        <View style={styles.titleRow}>
-                          <LocalizedText
-                            style={[styles.itemTitle, item.read && styles.itemTitleRead]}
-                            numberOfLines={1}
-                          >
-                            {item.title}
-                          </LocalizedText>
-                          {!item.read && <View style={styles.unreadDot} />}
-                        </View>
-                        <LocalizedText style={styles.itemMessage} numberOfLines={2}>
-                          {item.message}
-                        </LocalizedText>
-                        <LocalizedText style={styles.itemTime}>{item.time}</LocalizedText>
-                      </View>
-
-                      <TouchableOpacity
-                        onPress={() => removeNotification(item.id)}
-                        hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                        style={styles.removeBtn}
-                      >
-                        <Icon name="x" size={16} color="#c0c0c0" />
-                      </TouchableOpacity>
-                    </TouchableOpacity>
-                  </Animated.View>
-                );
-              })}
+              {group.data.map((item, index) => (
+                <NotificationRowItem
+                  key={item.id}
+                  item={item}
+                  index={index}
+                  isLast={index === group.data.length - 1}
+                  onPress={handlePress}
+                  onRemove={removeNotification}
+                />
+              ))}
             </View>
           </View>
         ))}

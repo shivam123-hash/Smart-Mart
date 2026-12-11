@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
 import {
@@ -9,56 +9,45 @@ import {
   Animated,
   Platform,
   KeyboardAvoidingView,
-  Image,
-  Alert,
-  Linking,
 } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { launchCamera, launchImageLibrary } from 'react-native-image-picker';
-import type { Asset, ImagePickerResponse } from 'react-native-image-picker';
-import PhotoPickerSheet from './components/PhotoPickerSheet';
-
-const MAX_PHOTO_MB = 5;
-const PICKER_BASE = {
-  mediaType: 'photo',
-  quality: 0.8,
-  maxWidth: 800,
-  maxHeight: 800,
-} as const;
+import { useAuth } from '../../auth/context/AuthContext';
+import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
+import { ApiError } from '../../../shared/api/apiClient';
+import { profileApi, type UpdateProfilePayload } from '../services/profileApi';
+import { authApi } from '../../auth/services/authApi';
+import { isValidEmail, isValidName, isValidPhoneNumber } from '../../auth/utils/authValidation';
 
 const EditProfileScreen = ({ navigation }: any) => {
   const insets = useSafeAreaInsets();
+  const { user, isAuthenticated, refreshProfile } = useAuth();
+  const { showDialog, showToast } = useFeedback();
 
-  // TODO: load these from your user store / API
-  const [name, setName] = useState('John Doe');
-  const [phone, setPhone] = useState('+1 202 555 0147');
-  const [email, setEmail] = useState('john.doe@email.com');
-  const [gender, setGender] = useState('Male');
-
-  const [photo, setPhoto] = useState<Asset | null>(null);
-  const [sheetOpen, setSheetOpen] = useState(false);
+  const [name, setName] = useState(user?.name ?? '');
+  const [phone, setPhone] = useState(user?.phone ?? '');
+  const [email, setEmail] = useState(user?.email ?? '');
+  const [initialName, setInitialName] = useState(user?.name ?? '');
+  const [initialPhone, setInitialPhone] = useState(user?.phone ?? '');
+  const [initialEmail, setInitialEmail] = useState(user?.email ?? '');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [otpRequestId, setOtpRequestId] = useState<string | null>(null);
+  const [otpCode, setOtpCode] = useState('');
+  const [phoneToken, setPhoneToken] = useState<string | null>(null);
+  const [otpBusy, setOtpBusy] = useState(false);
   const [saving, setSaving] = useState(false);
 
   // Animations
   const headerAnim = useRef(new Animated.Value(0)).current;
-  const avatarAnim = useRef(new Animated.Value(0)).current;
   const formAnim = useRef(new Animated.Value(0)).current;
   const buttonAnim = useRef(new Animated.Value(0)).current;
-  const popAnim = useRef(new Animated.Value(1)).current; // avatar "pop" on change
 
   useEffect(() => {
     Animated.stagger(80, [
       Animated.timing(headerAnim, {
         toValue: 1,
         duration: 380,
-        useNativeDriver: true,
-      }),
-      Animated.spring(avatarAnim, {
-        toValue: 1,
-        friction: 7,
-        tension: 50,
         useNativeDriver: true,
       }),
       Animated.timing(formAnim, {
@@ -73,121 +62,158 @@ const EditProfileScreen = ({ navigation }: any) => {
         useNativeDriver: true,
       }),
     ]).start();
-  }, []);
-
-  // ---------------------------------------------------------- photo
-
-  const popAvatar = () => {
-    Animated.sequence([
-      Animated.timing(popAnim, {
-        toValue: 0.9,
-        duration: 90,
-        useNativeDriver: true,
-      }),
-      Animated.spring(popAnim, {
-        toValue: 1,
-        friction: 4,
-        useNativeDriver: true,
-      }),
-    ]).start();
-  };
-
-  const closeSheet = useCallback(() => setSheetOpen(false), []);
-
-  const handlePickerResult = (res: ImagePickerResponse) => {
-    if (res.didCancel) return;
-
-    if (res.errorCode) {
-      if (res.errorCode === 'permission') {
-        Alert.alert(
-          'Permission needed',
-          'Please allow camera and photo access in Settings to change your photo.',
-          [
-            { text: 'Cancel', style: 'cancel' },
-            { text: 'Open Settings', onPress: () => Linking.openSettings() },
-          ],
-        );
-      } else if (res.errorCode === 'camera_unavailable') {
-        Alert.alert('Camera unavailable', 'No camera is available on this device.');
-      } else {
-        Alert.alert('Something went wrong', res.errorMessage ?? 'Please try again.');
-      }
-      return;
-    }
-
-    const asset = res.assets?.[0];
-    if (!asset?.uri) return;
-
-    if (asset.fileSize && asset.fileSize > MAX_PHOTO_MB * 1024 * 1024) {
-      Alert.alert('Photo too large', `Please choose a photo under ${MAX_PHOTO_MB} MB.`);
-      return;
-    }
-
-    setPhoto(asset);
-    popAvatar();
-  };
-
-  const openCamera = () => {
-    setSheetOpen(false);
-    launchCamera(
-      { ...PICKER_BASE, cameraType: 'front', saveToPhotos: false },
-      handlePickerResult,
-    );
-  };
-
-  const openGallery = () => {
-    setSheetOpen(false);
-    launchImageLibrary({ ...PICKER_BASE, selectionLimit: 1 }, handlePickerResult);
-  };
-
-  const removePhoto = () => {
-    setSheetOpen(false);
-    setPhoto(null);
-    popAvatar();
-  };
+  }, [buttonAnim, formAnim, headerAnim]);
 
   // ----------------------------------------------------------- save
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      return;
+    }
+    let active = true;
+    profileApi
+      .getProfile()
+      .then((me) => {
+        if (!active) return;
+        setName(me.name ?? '');
+        setPhone(me.phone ?? '');
+        setEmail(me.email ?? '');
+        setInitialName(me.name ?? '');
+        setInitialPhone(me.phone ?? '');
+        setInitialEmail(me.email ?? '');
+      })
+      .catch((error) => {
+        if (active) {
+          showDialog(
+            'Could not load profile',
+            error instanceof ApiError ? error.message : 'Please try again.',
+          );
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [isAuthenticated, showDialog]);
+
+  const cleanedPhone = phone.replace(/\D/g, '').slice(-10);
+  const initialCleanedPhone = initialPhone.replace(/\D/g, '').slice(-10);
+  const phoneChanged = isAuthenticated && cleanedPhone !== initialCleanedPhone;
+  const emailChanged =
+    isAuthenticated &&
+    email.trim().toLowerCase() !== initialEmail.trim().toLowerCase();
+
+  const handleRequestPhoneOtp = async () => {
+    if (!isValidPhoneNumber(cleanedPhone)) {
+      showDialog('Invalid phone', 'Enter a valid 10-digit phone number.');
+      return;
+    }
+    try {
+      setOtpBusy(true);
+      const res = await authApi.requestOtp(cleanedPhone);
+      setOtpRequestId(res.requestId);
+      setPhoneToken(null);
+      showToast(
+        res.devOtp ? `OTP sent (dev: ${res.devOtp})` : 'OTP sent to new phone number',
+        'success',
+      );
+    } catch (error) {
+      showDialog(
+        'Could not send OTP',
+        error instanceof ApiError ? error.message : 'Please try again.',
+      );
+    } finally {
+      setOtpBusy(false);
+    }
+  };
+
+  const handleVerifyPhoneOtp = async () => {
+    if (!otpRequestId || otpCode.trim().length < 4) {
+      showDialog('Invalid OTP', 'Enter the OTP sent to your new phone number.');
+      return;
+    }
+    try {
+      setOtpBusy(true);
+      const res = await authApi.verifyOtp({
+        requestId: otpRequestId,
+        phone: cleanedPhone,
+        otp: otpCode.trim(),
+      });
+      setPhoneToken(res.registrationToken);
+      showToast('Phone verified', 'success');
+    } catch (error) {
+      showDialog(
+        'OTP verification failed',
+        error instanceof ApiError ? error.message : 'Please check the OTP and try again.',
+      );
+    } finally {
+      setOtpBusy(false);
+    }
+  };
 
   const handleSave = async () => {
     if (saving) return;
 
     const trimmedName = name.trim();
-    const trimmedEmail = email.trim();
+    const trimmedEmail = email.trim().toLowerCase();
 
-    if (!trimmedName) {
-      Alert.alert('Name required', 'Please enter your full name.');
+    if (!isValidName(trimmedName)) {
+      showDialog('Invalid name', 'Full name must be between 2 and 80 characters.');
       return;
     }
-    if (trimmedEmail && !/^\S+@\S+\.\S+$/.test(trimmedEmail)) {
-      Alert.alert('Invalid email', 'Please enter a valid email address.');
+    if (trimmedEmail && !isValidEmail(trimmedEmail)) {
+      showDialog('Invalid email', 'Please enter a valid email address.');
+      return;
+    }
+    if (isAuthenticated && !isValidPhoneNumber(cleanedPhone)) {
+      showDialog('Invalid phone', 'Enter a valid 10-digit phone number.');
+      return;
+    }
+
+    if (phoneChanged && !phoneToken) {
+      showDialog('Verify new phone', 'Please request and verify the OTP for your new phone number first.');
+      return;
+    }
+
+    if ((emailChanged || phoneChanged) && !currentPassword) {
+      showDialog('Password required', 'Enter your current password to update your email or phone.');
+      return;
+    }
+
+    const payload: UpdateProfilePayload = {};
+    if (trimmedName !== initialName.trim()) {
+      payload.name = trimmedName;
+    }
+    if (emailChanged && trimmedEmail) {
+      payload.email = trimmedEmail;
+    }
+    if (phoneChanged && phoneToken) {
+      payload.phoneToken = phoneToken;
+    }
+    if (emailChanged || phoneChanged) {
+      payload.currentPassword = currentPassword;
+    }
+
+    if (isAuthenticated && Object.keys(payload).length === 0) {
+      navigation.goBack();
       return;
     }
 
     try {
       setSaving(true);
-
-      const form = new FormData();
-      form.append('name', trimmedName);
-      form.append('phone', phone.trim());
-      form.append('email', trimmedEmail);
-      form.append('gender', gender);
-      if (photo?.uri) {
-        form.append('avatar', {
-          uri: photo.uri,
-          name: photo.fileName ?? 'avatar.jpg',
-          type: photo.type ?? 'image/jpeg',
-        } as any);
+      if (isAuthenticated) {
+        const updated = await profileApi.updateProfile(payload);
+        await refreshProfile(updated);
+        showToast('Profile updated successfully', 'success');
       }
-
-      // TODO: send it, for example:
-      // await api.put('/profile', form, {
-      //   headers: { 'Content-Type': 'multipart/form-data' },
-      // });
-
       navigation.goBack();
-    } catch (e) {
+    } catch (error) {
+      let message = 'Please check your connection and try again.';
+      if (error instanceof ApiError) {
+        message = error.message;
+      }
+      showDialog('Could not save', message);
+    } finally {
       setSaving(false);
-      Alert.alert('Could not save', 'Please check your connection and try again.');
     }
   };
 
@@ -225,63 +251,13 @@ const EditProfileScreen = ({ navigation }: any) => {
 
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <ScrollView
           showsVerticalScrollIndicator={false}
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
         >
-          {/* Avatar Section */}
-          <Animated.View
-            style={[
-              styles.avatarSection,
-              {
-                opacity: avatarAnim,
-                transform: [
-                  {
-                    scale: avatarAnim.interpolate({
-                      inputRange: [0, 1],
-                      outputRange: [0.85, 1],
-                    }),
-                  },
-                ],
-              },
-            ]}
-          >
-            <TouchableOpacity
-              activeOpacity={0.85}
-              onPress={() => setSheetOpen(true)}
-              accessibilityRole="button"
-              accessibilityLabel="Change profile photo"
-            >
-              <Animated.View
-                style={[styles.avatarWrapper, { transform: [{ scale: popAnim }] }]}
-              >
-                <View style={styles.avatar}>
-                  {photo?.uri ? (
-                    <Image source={{ uri: photo.uri }} style={styles.avatarImage} />
-                  ) : (
-                    <Icon name="user" size={42} color="#258B3E" />
-                  )}
-                </View>
-                <View style={styles.cameraBtn}>
-                  <Icon name="camera" size={16} color="#ffffff" />
-                </View>
-              </Animated.View>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              activeOpacity={0.7}
-              onPress={() => setSheetOpen(true)}
-              hitSlop={{ top: 8, bottom: 8, left: 12, right: 12 }}
-            >
-              <LocalizedText style={styles.changePhotoText}>
-                {photo ? 'Change Profile Photo' : 'Add Profile Photo'}
-              </LocalizedText>
-            </TouchableOpacity>
-          </Animated.View>
-
           {/* Form */}
           <Animated.View
             style={{
@@ -319,9 +295,52 @@ const EditProfileScreen = ({ navigation }: any) => {
                 placeholderTextColor="#9e9e9e"
                 keyboardType="phone-pad"
                 value={phone}
-                onChangeText={setPhone}
+                onChangeText={(val) => {
+                  setPhone(val);
+                  setPhoneToken(null);
+                  setOtpRequestId(null);
+                  setOtpCode('');
+                }}
               />
+              {phoneChanged && !phoneToken && (
+                <TouchableOpacity
+                  onPress={handleRequestPhoneOtp}
+                  disabled={otpBusy}
+                  style={styles.inlineActionBtn}
+                >
+                  <LocalizedText style={styles.inlineActionText}>
+                    {otpRequestId ? 'Resend' : 'Send OTP'}
+                  </LocalizedText>
+                </TouchableOpacity>
+              )}
+              {phoneChanged && phoneToken && (
+                <Icon name="check-circle" size={18} color="#258B3E" />
+              )}
             </View>
+
+            {phoneChanged && otpRequestId && !phoneToken && (
+              <>
+                <LocalizedText style={styles.label}>Phone Verification OTP</LocalizedText>
+                <View style={styles.inputWrapper}>
+                  <Icon name="shield" size={18} color="#9e9e9e" style={styles.inputIcon} />
+                  <LocalizedTextInput
+                    style={styles.input}
+                    placeholder="Enter OTP"
+                    placeholderTextColor="#9e9e9e"
+                    keyboardType="number-pad"
+                    value={otpCode}
+                    onChangeText={setOtpCode}
+                  />
+                  <TouchableOpacity
+                    onPress={handleVerifyPhoneOtp}
+                    disabled={otpBusy}
+                    style={styles.inlineActionBtn}
+                  >
+                    <LocalizedText style={styles.inlineActionText}>Verify</LocalizedText>
+                  </TouchableOpacity>
+                </View>
+              </>
+            )}
 
             {/* Email */}
             <LocalizedText style={styles.label}>Email Address</LocalizedText>
@@ -338,27 +357,23 @@ const EditProfileScreen = ({ navigation }: any) => {
               />
             </View>
 
-            {/* Gender */}
-            <LocalizedText style={styles.label}>Gender</LocalizedText>
-            <View style={styles.genderRow}>
-              {['Male', 'Female', 'Other'].map((g) => (
-                <TouchableOpacity
-                  key={g}
-                  style={[styles.genderChip, gender === g && styles.genderChipActive]}
-                  onPress={() => setGender(g)}
-                  activeOpacity={0.8}
-                >
-                  <LocalizedText
-                    style={[
-                      styles.genderChipText,
-                      gender === g && styles.genderChipTextActive,
-                    ]}
-                  >
-                    {g}
-                  </LocalizedText>
-                </TouchableOpacity>
-              ))}
-            </View>
+            {(emailChanged || phoneChanged) && (
+              <>
+                <LocalizedText style={styles.label}>Current Password</LocalizedText>
+                <View style={styles.inputWrapper}>
+                  <Icon name="lock" size={18} color="#9e9e9e" style={styles.inputIcon} />
+                  <LocalizedTextInput
+                    style={styles.input}
+                    placeholder="Enter current password to confirm"
+                    placeholderTextColor="#9e9e9e"
+                    secureTextEntry
+                    value={currentPassword}
+                    onChangeText={setCurrentPassword}
+                  />
+                </View>
+              </>
+            )}
+
           </Animated.View>
         </ScrollView>
 
@@ -393,15 +408,6 @@ const EditProfileScreen = ({ navigation }: any) => {
         </Animated.View>
       </KeyboardAvoidingView>
 
-      {/* Photo options sheet (last child, so it sits on top of everything) */}
-      <PhotoPickerSheet
-        visible={sheetOpen}
-        hasPhoto={!!photo}
-        onClose={closeSheet}
-        onCamera={openCamera}
-        onGallery={openGallery}
-        onRemove={removePhoto}
-      />
     </View>
   );
 };
@@ -437,48 +443,6 @@ const styles = StyleSheet.create({
     paddingBottom: 24,
   },
 
-  // Avatar
-  avatarSection: {
-    alignItems: 'center',
-    marginBottom: 32,
-  },
-  avatarWrapper: {
-    position: 'relative',
-    marginBottom: 12,
-  },
-  avatar: {
-    width: 110,
-    height: 110,
-    borderRadius: 55,
-    backgroundColor: 'rgba(85, 204, 112, 0.12)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    overflow: 'hidden',
-  },
-  avatarImage: {
-    width: 110,
-    height: 110,
-  },
-  cameraBtn: {
-    position: 'absolute',
-    bottom: 4,
-    right: 4,
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: '#258B3E',
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderWidth: 3,
-    borderColor: '#ffffff',
-  },
-  changePhotoText: {
-    fontSize: 14,
-    fontFamily: 'Poppins-Medium',
-    color: '#258B3E',
-  },
-
-  // Form
   label: {
     fontSize: 13,
     fontFamily: 'Poppins-SemiBold',
@@ -503,34 +467,18 @@ const styles = StyleSheet.create({
     fontFamily: 'Poppins-Regular',
     color: '#1a1a1a',
   },
-  genderRow: {
-    flexDirection: 'row',
-    gap: 12,
+  inlineActionBtn: {
+    backgroundColor: '#258B3E',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 10,
+    marginLeft: 8,
   },
-  genderChip: {
-    flex: 1,
-    height: 46,
-    borderRadius: 12,
-    backgroundColor: '#f5f6f8',
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderWidth: 1.5,
-    borderColor: '#f5f6f8',
-  },
-  genderChipActive: {
-    backgroundColor: 'rgba(85, 204, 112, 0.12)',
-    borderColor: '#258B3E',
-  },
-  genderChipText: {
-    fontSize: 14,
-    fontFamily: 'Poppins-Medium',
-    color: '#7a7a7a',
-  },
-  genderChipTextActive: {
-    color: '#258B3E',
+  inlineActionText: {
+    color: '#ffffff',
+    fontSize: 12,
     fontFamily: 'Poppins-SemiBold',
   },
-
   // Bottom
   bottomBar: {
     backgroundColor: '#ffffff',

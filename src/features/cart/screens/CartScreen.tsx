@@ -1,74 +1,71 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { View, StyleSheet, ScrollView, Image, StatusBar, Animated, Platform, Easing, ActivityIndicator, TextInput } from 'react-native';
+import { View, StyleSheet, ScrollView, Image, StatusBar, Animated, Platform, Easing, ActivityIndicator, TextInput, KeyboardAvoidingView } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ProductDetailPressable } from '../../../shared/components/sharedTransition';
 import RazorpayCheckout from 'react-native-razorpay';
-import { createPaymentOrder, verifyPayment } from '../services/paymentApi';
+import { ApiError } from '../../../shared/api/apiClient';
+import { useAuth } from '../../auth/context/AuthContext';
+import { CustomerAddress, homeApi } from '../../home/services/homeApi';
+import {
+  cartApi,
+  CheckoutQuote,
+  generateIdempotencyKey,
+  PaymentMethod,
+  PlacedOrderResponse,
+} from '../services/cartApi';
 import { useCart } from '../context/CartContext';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
 
+const FREE_DELIVERY_THRESHOLD = 299;
+
 const CART_OFFERS = [
-    { code: 'SAVE10', title: 'Get ₹10 off', detail: 'On orders above ₹30' },
-    { code: 'FRESH15', title: 'Get 15% off', detail: 'Up to ₹15 off on orders above ₹40' },
+    { code: 'SAVE10', title: 'Get ₹10 off', detail: 'On orders above ₹199' },
+    { code: 'FRESH15', title: 'Get 15% off', detail: 'Up to ₹50 off on orders above ₹299' },
 ];
 
-const CartScreen = ({ navigation }: any) => {
+const CartScreen = ({ navigation, route }: any) => {
     const insets = useSafeAreaInsets();
-    const { items: cartItems, clearCart: clearSharedCart, removeProduct, updateQuantity, itemCount } = useCart();
-    const { showDialog } = useFeedback();
-
-    const itemAnims = useRef(
-        cartItems.map(() => ({
-            opacity: new Animated.Value(0),
-            translateY: new Animated.Value(40),
-            scale: new Animated.Value(0.92),
-        }))
-    ).current;
+    const isInsideTab = route?.name === 'Cart';
+    const tabBarClearance = isInsideTab ? 62 + Math.max(insets.bottom, 12) + 12 : 20 + insets.bottom;
+    const {
+        items: cartItems,
+        clearCart: clearSharedCart,
+        removeProduct,
+        updateQuantity,
+        itemCount,
+        vendorId,
+        store,
+        serverPricing,
+        refreshCart,
+    } = useCart();
+    const { isAuthenticated, user } = useAuth();
+    const isCustomer = isAuthenticated && user?.role === 'customer';
+    const { showDialog, showToast } = useFeedback();
 
     const bottomBarAnim = useRef(new Animated.Value(0)).current;
     const billAnim = useRef(new Animated.Value(0)).current;
     const emptyAnim = useRef(new Animated.Value(0)).current;
+    const checkoutArrowNudge = useRef(new Animated.Value(0)).current;
+    const freeDeliveryBounce = useRef(new Animated.Value(1)).current;
     const [isProcessingPayment, setIsProcessingPayment] = useState(false);
-    const [couponInput, setCouponInput] = useState('');
+    const [couponInput, setCouponInput] = useState(
+        typeof route?.params?.initialCoupon === 'string' ? route.params.initialCoupon : '',
+    );
     const [appliedCoupon, setAppliedCoupon] = useState<string | null>(null);
     const [couponMessage, setCouponMessage] = useState('');
+    const [addresses, setAddresses] = useState<CustomerAddress[]>([]);
+    const [selectedAddress, setSelectedAddress] = useState<CustomerAddress | null>(null);
+    const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('online');
+    const [quote, setQuote] = useState<CheckoutQuote | null>(null);
 
     useEffect(() => {
-        const itemAnimations = itemAnims.map((anim, index) =>
-            Animated.parallel([
-                Animated.timing(anim.opacity, {
-                    toValue: 1,
-                    duration: 380,
-                    delay: index * 80,
-                    useNativeDriver: true,
-                    easing: Easing.out(Easing.cubic),
-                }),
-                Animated.timing(anim.translateY, {
-                    toValue: 0,
-                    duration: 420,
-                    delay: index * 80,
-                    useNativeDriver: true,
-                    easing: Easing.out(Easing.cubic),
-                }),
-                Animated.spring(anim.scale, {
-                    toValue: 1,
-                    friction: 7,
-                    tension: 60,
-                    delay: index * 80,
-                    useNativeDriver: true,
-                }),
-            ])
-        );
-
-        Animated.stagger(60, itemAnimations).start();
-
         Animated.timing(billAnim, {
             toValue: 1,
-            duration: 500,
-            delay: 300,
+            duration: 420,
+            delay: 150,
             useNativeDriver: true,
             easing: Easing.out(Easing.cubic),
         }).start();
@@ -77,10 +74,29 @@ const CartScreen = ({ navigation }: any) => {
             toValue: 1,
             friction: 8,
             tension: 50,
-            delay: 200,
+            delay: 100,
             useNativeDriver: true,
         }).start();
-    }, [billAnim, bottomBarAnim, itemAnims]);
+
+        const arrowLoop = Animated.loop(
+            Animated.sequence([
+                Animated.timing(checkoutArrowNudge, {
+                    toValue: 4,
+                    duration: 700,
+                    easing: Easing.inOut(Easing.ease),
+                    useNativeDriver: true,
+                }),
+                Animated.timing(checkoutArrowNudge, {
+                    toValue: 0,
+                    duration: 700,
+                    easing: Easing.inOut(Easing.ease),
+                    useNativeDriver: true,
+                }),
+            ]),
+        );
+        arrowLoop.start();
+        return () => arrowLoop.stop();
+    }, [billAnim, bottomBarAnim, checkoutArrowNudge]);
 
     const isCartEmpty = cartItems.length === 0;
     useEffect(() => {
@@ -95,58 +111,146 @@ const CartScreen = ({ navigation }: any) => {
         }
     }, [emptyAnim, isCartEmpty]);
 
-    const removeItem = (id: string) => {
-        const index = cartItems.findIndex((item) => item.key === id);
-        if (index === -1 || !itemAnims[index]) {
-            removeProduct(id);
+    const loadAddresses = useCallback(async () => {
+        if (!isCustomer) {
+            setAddresses([]);
+            setSelectedAddress(null);
+            return [];
+        }
+        try {
+            const list = await homeApi.getAddresses();
+            setAddresses(list);
+            if (list.length > 0) {
+                const defaultAddr = list.find((a) => a.isDefault) ?? list[0];
+                setSelectedAddress((prev) =>
+                    prev && list.some((a) => a.id === prev.id) ? prev : defaultAddr,
+                );
+            } else {
+                setSelectedAddress(null);
+            }
+            return list;
+        } catch {
+            return [];
+        }
+    }, [isCustomer]);
+
+    useEffect(() => {
+        loadAddresses();
+        const unsubscribe = navigation?.addListener?.('focus', () => {
+            loadAddresses();
+        });
+        return unsubscribe;
+    }, [loadAddresses, navigation]);
+
+    useEffect(() => {
+        if (!isCustomer || !vendorId || cartItems.length === 0) {
+            setQuote(null);
             return;
         }
+        let active = true;
+        cartApi
+            .validateCheckout({
+                vendorId,
+                addressId: selectedAddress?.id,
+                couponCode: appliedCoupon ?? undefined,
+                paymentMethod,
+            })
+            .then((res) => {
+                if (!active) return;
+                setQuote(res);
+                if (res.payment?.online?.available === false && paymentMethod === 'online') {
+                    setPaymentMethod('cod');
+                }
+                if (res.couponProblem?.message) {
+                    setCouponMessage(res.couponProblem.message);
+                } else if (res.coupon) {
+                    setCouponMessage(
+                        `${res.coupon.code} applied. You saved ₹${(res.coupon.discount / 100).toFixed(2)}.`,
+                    );
+                }
+            })
+            .catch(() => {
+                if (active) setQuote(null);
+            });
+        return () => {
+            active = false;
+        };
+    }, [isCustomer, vendorId, cartItems.length, selectedAddress?.id, appliedCoupon, paymentMethod]);
 
-        Animated.parallel([
-            Animated.timing(itemAnims[index].opacity, {
-                toValue: 0,
-                duration: 280,
-                useNativeDriver: true,
-            }),
-            Animated.timing(itemAnims[index].translateY, {
-                toValue: -20,
-                duration: 280,
-                useNativeDriver: true,
-            }),
-            Animated.timing(itemAnims[index].scale, {
-                toValue: 0.85,
-                duration: 280,
-                useNativeDriver: true,
-            }),
-        ]).start(() => {
-            removeProduct(id);
-        });
+    const removeItem = (id: string) => {
+        removeProduct(id);
     };
 
     const clearCartItems = () => {
         clearSharedCart();
     };
 
-    const subtotal = cartItems.reduce(
+    const localSubtotal = cartItems.reduce(
         (sum, item) => sum + item.price * item.quantity,
         0
     );
-    const deliveryFee = subtotal > 0 ? 2.5 : 0;
+    const subtotal = quote
+        ? quote.pricing.itemsSubtotal / 100
+        : serverPricing
+            ? serverPricing.itemsSubtotal / 100
+            : localSubtotal;
+    const deliveryFee = quote
+        ? quote.pricing.deliveryFee / 100
+        : serverPricing
+            ? serverPricing.deliveryFee / 100
+            : 0;
+    const isFreeDeliveryUnlocked = subtotal >= FREE_DELIVERY_THRESHOLD || deliveryFee === 0;
+    useEffect(() => {
+        if (!isFreeDeliveryUnlocked) return;
+        Animated.sequence([
+            Animated.spring(freeDeliveryBounce, {
+                toValue: 1.28,
+                friction: 4,
+                tension: 190,
+                useNativeDriver: true,
+            }),
+            Animated.spring(freeDeliveryBounce, {
+                toValue: 1,
+                friction: 5,
+                tension: 140,
+                useNativeDriver: true,
+            }),
+        ]).start();
+    }, [freeDeliveryBounce, isFreeDeliveryUnlocked]);
+    const taxes = quote
+        ? (quote.pricing.taxes ?? 0) / 100
+        : serverPricing
+            ? serverPricing.taxes / 100
+            : 0;
     const freshDiscount = Math.min(
         15,
-        Math.floor(Math.round(subtotal * 100) * 15 / 100) / 100,
+        Math.floor(Math.round(localSubtotal * 100) * 15 / 100) / 100,
     );
-    const couponDiscount =
-        appliedCoupon === 'SAVE10' && subtotal >= 30
+    const couponDiscount = quote?.coupon
+        ? quote.coupon.discount / 100
+        : appliedCoupon === 'SAVE10' && subtotal >= 30
             ? 10
             : appliedCoupon === 'FRESH15' && subtotal >= 40
                 ? freshDiscount
                 : 0;
-    const total = Math.max(0, subtotal + deliveryFee - couponDiscount);
+    const total = quote
+        ? quote.pricing.grandTotal / 100
+        : serverPricing
+            ? serverPricing.grandTotal / 100
+            : Math.max(0, subtotal + deliveryFee + taxes - couponDiscount);
     const totalItems = itemCount;
 
     const applyCoupon = (code: string) => {
         const normalizedCode = code.trim().toUpperCase();
+        if (!normalizedCode) {
+            return;
+        }
+        if (isCustomer && vendorId) {
+            setAppliedCoupon(normalizedCode);
+            setCouponInput(normalizedCode);
+            setCouponMessage('Checking coupon...');
+            return;
+        }
         const offer = CART_OFFERS.find((item) => item.code === normalizedCode);
         if (!offer) {
             setCouponMessage('That coupon code is not valid.');
@@ -161,9 +265,7 @@ const CartScreen = ({ navigation }: any) => {
         }
         setAppliedCoupon(normalizedCode);
         setCouponInput(normalizedCode);
-        const discount = normalizedCode === 'SAVE10'
-            ? 10
-            : freshDiscount;
+        const discount = normalizedCode === 'SAVE10' ? 10 : freshDiscount;
         setCouponMessage(`${normalizedCode} applied. You saved ₹${discount.toFixed(2)}.`);
     };
 
@@ -173,38 +275,88 @@ const CartScreen = ({ navigation }: any) => {
         setCouponMessage('Coupon removed.');
     };
 
-    useEffect(() => {
-        const minimumSpend = appliedCoupon === 'SAVE10' ? 30 : 40;
-        if (appliedCoupon && subtotal < minimumSpend) {
-            setAppliedCoupon(null);
-            setCouponMessage(`${appliedCoupon} was removed because your cart is below its minimum spend.`);
-        }
-    }, [appliedCoupon, subtotal]);
-
     const handleCheckout = async () => {
         if (cartItems.length === 0 || isProcessingPayment) {
             return;
         }
 
+        if (!isCustomer) {
+            showDialog('Sign in required', 'Please sign in as a customer to place your order.');
+            navigation.navigate('LoginScreen');
+            return;
+        }
+
+        if (!vendorId) {
+            showDialog('Cart unavailable', 'Could not determine the store for this cart.');
+            return;
+        }
+
+        let activeAddress = selectedAddress;
+        if (!activeAddress) {
+            const refreshed = await loadAddresses();
+            if (refreshed.length > 0) {
+                activeAddress = refreshed.find((a) => a.isDefault) ?? refreshed[0];
+                setSelectedAddress(activeAddress);
+            }
+        }
+
+        if (!activeAddress) {
+            showDialog('Delivery address required', 'Please add or select a delivery address.');
+            navigation.navigate('AddressScreen');
+            return;
+        }
+
+        if (quote && !quote.checkoutReady && quote.issues.length > 0) {
+            showDialog('Cannot place order', quote.issues[0].message);
+            return;
+        }
+
         setIsProcessingPayment(true);
         try {
-            const order = await createPaymentOrder(
-                cartItems.map((item) => ({
-                    productName: item.name,
-                    quantity: item.quantity,
-                })),
-                appliedCoupon && couponDiscount > 0 ? appliedCoupon : undefined,
-            );
+            const placed: PlacedOrderResponse = await cartApi.placeOrder({
+                vendorId,
+                addressId: activeAddress.id,
+                paymentMethod,
+                couponCode: appliedCoupon ?? undefined,
+                idempotencyKey: generateIdempotencyKey('checkout'),
+            });
+
+            const displayOrderNo = placed.order.orderNo || placed.order.id;
+
+            if (placed.payment.next === 'pay_on_delivery' || paymentMethod === 'cod') {
+                await refreshCart();
+                showDialog(
+                    'Order placed!',
+                    `Order #${displayOrderNo} confirmed (Cash on Delivery).\nDelivery OTP: ${placed.deliveryOtp}`,
+                );
+                navigation.navigate('MyOrdersScreen');
+                return;
+            }
+
+            const gatewayOrder = placed.gatewayOrder;
+            if (!gatewayOrder) {
+                showDialog(
+                    'Payment unavailable',
+                    'Your order was created, but the payment gateway could not start. Please retry from My Orders.',
+                );
+                navigation.navigate('MyOrdersScreen');
+                return;
+            }
 
             let payment: Awaited<ReturnType<typeof RazorpayCheckout.open>>;
             try {
                 payment = await RazorpayCheckout.open({
-                    key: order.keyId,
-                    amount: String(order.amount),
-                    currency: order.currency,
-                    name: 'Smart Mart',
-                    description: `Payment for ${totalItems} cart items`,
-                    order_id: order.orderId,
+                    key: gatewayOrder.keyId,
+                    amount: String(gatewayOrder.amount),
+                    currency: gatewayOrder.currency,
+                    name: store?.storeName || 'SmartMartKart',
+                    description: `Order #${displayOrderNo} (${totalItems} items)`,
+                    order_id: gatewayOrder.providerOrderId,
+                    prefill: {
+                        name: user?.name || undefined,
+                        email: user?.email || undefined,
+                        contact: user?.phone || undefined,
+                    },
                     theme: { color: '#258B3E' },
                 });
             } catch (error) {
@@ -213,37 +365,40 @@ const CartScreen = ({ navigation }: any) => {
                     typeof error.description === 'string'
                         ? error.description
                         : 'The Razorpay checkout was cancelled or could not open.';
-                showDialog(
-                    'Payment not completed',
-                    message,
-                );
+                showDialog('Payment not completed', message);
                 return;
             }
 
             try {
-                await verifyPayment({
-                    razorpay_order_id: payment.razorpay_order_id,
-                    razorpay_payment_id: payment.razorpay_payment_id,
-                    razorpay_signature: payment.razorpay_signature,
+                await cartApi.verifyPayment(placed.order.id, {
+                    providerOrderId: payment.razorpay_order_id || gatewayOrder.providerOrderId,
+                    providerPaymentId: payment.razorpay_payment_id,
+                    signature: payment.razorpay_signature || '',
                 });
             } catch {
                 showDialog(
                     'Payment verification pending',
-                    'Razorpay returned a payment response, but the server could not verify it. Do not retry until this payment has been checked.',
+                    'Razorpay returned a payment response, but confirmation is still pending. Check My Orders shortly.',
                 );
+                navigation.navigate('MyOrdersScreen');
                 return;
             }
 
-            clearSharedCart();
+            await refreshCart();
+            showToast('Order confirmed!', 'success');
             showDialog(
-                'Test payment verified',
-                'Razorpay verified this test payment. No real money was charged, and this demo does not create a delivery order.',
+                'Order confirmed!',
+                `Order #${displayOrderNo} is paid and placed.\nDelivery OTP: ${placed.deliveryOtp}`,
             );
+            navigation.navigate('MyOrdersScreen');
         } catch (error) {
-            showDialog(
-                'Unable to start payment',
-                error instanceof Error ? error.message : 'Please try again later.',
-            );
+            const message =
+                error instanceof ApiError
+                    ? error.message
+                    : error instanceof Error
+                        ? error.message
+                        : 'Unable to place order. Please try again.';
+            showDialog('Checkout failed', message);
         } finally {
             setIsProcessingPayment(false);
         }
@@ -311,35 +466,24 @@ const CartScreen = ({ navigation }: any) => {
                     </TouchableOpacity>
                 </Animated.View>
             ) : (
-                <>
+                <KeyboardAvoidingView
+                    style={{ flex: 1 }}
+                    behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+                >
                     <ScrollView
                         showsVerticalScrollIndicator={false}
+                        keyboardShouldPersistTaps="handled"
                         contentContainerStyle={[
                             styles.scrollContent,
-                            { paddingBottom: 140 + insets.bottom },
+                            { paddingBottom: 24 + tabBarClearance },
                         ]}
                     >
-                        {/* Cart Items with staggered animation */}
-                        {cartItems.map((item, index) => {
-                            const anim = itemAnims[index] || {
-                                opacity: new Animated.Value(1),
-                                translateY: new Animated.Value(0),
-                                scale: new Animated.Value(1),
-                            };
-
+                        {/* Cart Items */}
+                        {cartItems.map((item) => {
                             return (
-                                <Animated.View
+                                <View
                                     key={item.key}
-                                    style={[
-                                        styles.cartItem,
-                                        {
-                                            opacity: anim.opacity,
-                                            transform: [
-                                                { translateY: anim.translateY },
-                                                { scale: anim.scale },
-                                            ],
-                                        },
-                                    ]}
+                                    style={styles.cartItem}
                                 >
                                     <ProductDetailPressable
                                         item={item}
@@ -401,9 +545,113 @@ const CartScreen = ({ navigation }: any) => {
                                             </TouchableOpacity>
                                         </View>
                                     </View>
-                                </Animated.View>
+                                </View>
                             );
                         })}
+
+                        {/* Delivery Address & Payment Method */}
+                        {isCustomer && (
+                            <View style={styles.checkoutOptionsCard}>
+                                <View style={styles.checkoutOptionHeader}>
+                                    <Icon name="map-pin" size={16} color="#258B3E" />
+                                    <LocalizedText style={styles.checkoutOptionTitle}>Delivery Address</LocalizedText>
+                                    <TouchableOpacity onPress={() => navigation.navigate('AddressScreen')}>
+                                        <LocalizedText style={styles.changeLink}>
+                                            {selectedAddress ? 'Change' : 'Add'}
+                                        </LocalizedText>
+                                    </TouchableOpacity>
+                                </View>
+                                {selectedAddress ? (
+                                    <TouchableOpacity
+                                        activeOpacity={0.8}
+                                        onPress={() => {
+                                            if (addresses.length > 1) {
+                                                const idx = addresses.findIndex((a) => a.id === selectedAddress.id);
+                                                setSelectedAddress(addresses[(idx + 1) % addresses.length]);
+                                            }
+                                        }}
+                                    >
+                                        <LocalizedText style={styles.selectedAddressText}>
+                                            {[selectedAddress.label, selectedAddress.line1, selectedAddress.city, selectedAddress.pincode]
+                                                .filter(Boolean)
+                                                .join(' · ')}
+                                        </LocalizedText>
+                                    </TouchableOpacity>
+                                ) : (
+                                    <LocalizedText style={styles.missingAddressText}>
+                                        No saved address yet. Tap Add to continue.
+                                    </LocalizedText>
+                                )}
+
+                                <View style={styles.optionDivider} />
+
+                                <LocalizedText style={styles.checkoutOptionTitle}>Payment Method</LocalizedText>
+                                <View style={styles.paymentMethodRow}>
+                                    {([
+                                        ...(quote?.payment?.online?.available !== false
+                                            ? [{ id: 'online' as PaymentMethod, label: 'Pay Online (Razorpay)' }]
+                                            : []),
+                                        { id: 'cod' as PaymentMethod, label: 'Cash on Delivery' },
+                                    ] as { id: PaymentMethod; label: string }[]).map((method) => {
+                                        const selected = paymentMethod === method.id;
+                                        return (
+                                            <TouchableOpacity
+                                                key={method.id}
+                                                style={[
+                                                    styles.paymentMethodPill,
+                                                    selected && styles.paymentMethodPillSelected,
+                                                ]}
+                                                onPress={() => setPaymentMethod(method.id)}
+                                            >
+                                                <LocalizedText
+                                                    style={[
+                                                        styles.paymentMethodText,
+                                                        selected && styles.paymentMethodTextSelected,
+                                                    ]}
+                                                >
+                                                    {method.label}
+                                                </LocalizedText>
+                                            </TouchableOpacity>
+                                        );
+                                    })}
+                                </View>
+
+                                {quote && quote.issues.length > 0 && (
+                                    <View style={styles.issueBanner}>
+                                        <Icon name="alert-circle" size={14} color="#b45309" />
+                                        <LocalizedText style={styles.issueBannerText}>
+                                            {quote.issues[0].message}
+                                        </LocalizedText>
+                                    </View>
+                                )}
+                            </View>
+                        )}
+
+                        <View style={styles.savingsCard}>
+                            <View style={styles.savingsRow}>
+                                <Animated.View style={{ transform: [{ scale: freeDeliveryBounce }] }}>
+                                    <Icon name="truck" size={16} color="#258B3E" />
+                                </Animated.View>
+                                <LocalizedText style={styles.savingsText}>
+                                    {subtotal >= FREE_DELIVERY_THRESHOLD || deliveryFee === 0
+                                        ? 'Free delivery unlocked on this order!'
+                                        : `Add ₹${Math.max(1, Math.ceil(FREE_DELIVERY_THRESHOLD - subtotal))} more for FREE delivery`}
+                                </LocalizedText>
+                            </View>
+                            <View style={styles.savingsTrack}>
+                                <View
+                                    style={[
+                                        styles.savingsFill,
+                                        {
+                                            width: `${Math.min(
+                                                100,
+                                                Math.round((subtotal / FREE_DELIVERY_THRESHOLD) * 100),
+                                            )}%`,
+                                        },
+                                    ]}
+                                />
+                            </View>
+                        </View>
 
                         <View style={styles.offerCard}>
                             <View style={styles.offerHeading}>
@@ -519,6 +767,13 @@ const CartScreen = ({ navigation }: any) => {
                                 <LocalizedText style={styles.billValue}>₹{deliveryFee.toFixed(2)}</LocalizedText>
                             </View>
 
+                            {taxes > 0 && (
+                                <View style={styles.billRow}>
+                                    <LocalizedText style={styles.billLabel}>Taxes</LocalizedText>
+                                    <LocalizedText style={styles.billValue}>₹{taxes.toFixed(2)}</LocalizedText>
+                                </View>
+                            )}
+
                             {couponDiscount > 0 && (
                                 <View style={styles.billRow}>
                                     <LocalizedText style={styles.billLabel}>Coupon ({appliedCoupon})</LocalizedText>
@@ -544,59 +799,60 @@ const CartScreen = ({ navigation }: any) => {
                                 <LocalizedText style={styles.totalValue}>₹{total.toFixed(2)}</LocalizedText>
                             </View>
                         </Animated.View>
-                    </ScrollView>
 
-                    {/* Sticky Bottom Checkout Bar */}
-                    <Animated.View
-                        style={[
-                            styles.bottomBar,
-                            {
-                                paddingBottom: Platform.OS === 'ios' ? insets.bottom || 20 : 16,
-                                opacity: bottomBarAnim,
-                                transform: [
-                                    {
-                                        translateY: bottomBarAnim.interpolate({
-                                            inputRange: [0, 1],
-                                            outputRange: [90, 0],
-                                        }),
-                                    },
-                                ],
-                            },
-                        ]}
-                    >
-                        <View style={styles.totalInfo}>
-                            <LocalizedText style={styles.bottomTotalLabel}>Total</LocalizedText>
-                            <LocalizedText style={styles.bottomTotalValue}>₹{total.toFixed(2)}</LocalizedText>
-                        </View>
-
-                        <TouchableOpacity
-                            style={[styles.checkoutBtn, isProcessingPayment && styles.checkoutBtnDisabled]}
-                            activeOpacity={0.85}
-                            disabled={isProcessingPayment || isCartEmpty}
-                            accessibilityState={{ disabled: isProcessingPayment || isCartEmpty }}
-                            onPress={handleCheckout}
+                        {/* Checkout Container below Bill Details */}
+                        <Animated.View
+                            style={[
+                                styles.bottomBar,
+                                {
+                                    opacity: bottomBarAnim,
+                                    transform: [
+                                        {
+                                            translateY: bottomBarAnim.interpolate({
+                                                inputRange: [0, 1],
+                                                outputRange: [28, 0],
+                                            }),
+                                        },
+                                    ],
+                                },
+                            ]}
                         >
-                            {isProcessingPayment ? (
-                                <>
-                                    <ActivityIndicator color="#ffffff" />
-                                    <LocalizedText style={[styles.checkoutBtnText, styles.checkoutLoadingText]}>
-                                        Connecting to payment…
-                                    </LocalizedText>
-                                </>
-                            ) : (
-                                <>
-                                    <LocalizedText style={styles.checkoutBtnText}>Proceed to Checkout</LocalizedText>
-                                    <Icon
-                                        name="arrow-right"
-                                        size={18}
-                                        color="#ffffff"
-                                        style={{ marginLeft: 8 }}
-                                    />
-                                </>
-                            )}
-                        </TouchableOpacity>
-                    </Animated.View>
-                </>
+                            <View style={styles.totalInfo}>
+                                <LocalizedText style={styles.bottomTotalLabel}>Total</LocalizedText>
+                                <LocalizedText style={styles.bottomTotalValue}>₹{total.toFixed(2)}</LocalizedText>
+                            </View>
+
+                            <TouchableOpacity
+                                style={[styles.checkoutBtn, isProcessingPayment && styles.checkoutBtnDisabled]}
+                                activeOpacity={0.85}
+                                disabled={isProcessingPayment || isCartEmpty}
+                                accessibilityState={{ disabled: isProcessingPayment || isCartEmpty }}
+                                onPress={handleCheckout}
+                            >
+                                {isProcessingPayment ? (
+                                    <>
+                                        <ActivityIndicator color="#ffffff" />
+                                        <LocalizedText style={[styles.checkoutBtnText, styles.checkoutLoadingText]}>
+                                            Connecting to payment…
+                                        </LocalizedText>
+                                    </>
+                                ) : (
+                                    <>
+                                        <LocalizedText style={styles.checkoutBtnText}>Proceed to Checkout</LocalizedText>
+                                        <Animated.View style={{ transform: [{ translateX: checkoutArrowNudge }] }}>
+                                            <Icon
+                                                name="arrow-right"
+                                                size={18}
+                                                color="#ffffff"
+                                                style={{ marginLeft: 8 }}
+                                            />
+                                        </Animated.View>
+                                    </>
+                                )}
+                            </TouchableOpacity>
+                        </Animated.View>
+                    </ScrollView>
+                </KeyboardAvoidingView>
             )}
         </View>
     );
@@ -748,6 +1004,37 @@ const styles = StyleSheet.create({
         textAlign: 'center',
     },
 
+    savingsCard: {
+        backgroundColor: '#f3faf5',
+        borderWidth: 1,
+        borderColor: '#d7eedd',
+        borderRadius: 16,
+        padding: 14,
+        marginBottom: 8,
+    },
+    savingsRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        marginBottom: 8,
+    },
+    savingsText: {
+        flex: 1,
+        fontSize: 12,
+        fontFamily: 'Poppins-SemiBold',
+        color: '#1A632C',
+    },
+    savingsTrack: {
+        height: 7,
+        borderRadius: 4,
+        backgroundColor: '#dff0e4',
+        overflow: 'hidden',
+    },
+    savingsFill: {
+        height: '100%',
+        borderRadius: 4,
+        backgroundColor: '#258B3E',
+    },
     offerCard: {
         backgroundColor: '#ffffff',
         borderColor: '#edf2ee',
@@ -959,24 +1246,22 @@ const styles = StyleSheet.create({
         color: '#258B3E',
     },
 
-    // Bottom Bar
+    // Checkout Container below Bill Details
     bottomBar: {
-        position: 'absolute',
-        bottom: 0,
-        left: 0,
-        right: 0,
         flexDirection: 'row',
         alignItems: 'center',
         backgroundColor: '#ffffff',
-        paddingHorizontal: 20,
-        paddingTop: 14,
-        borderTopWidth: 1,
-        borderTopColor: '#f0f0f0',
+        borderRadius: 20,
+        paddingHorizontal: 18,
+        paddingVertical: 16,
+        marginTop: 4,
+        borderWidth: 1,
+        borderColor: '#f0f0f0',
         shadowColor: '#000',
-        shadowOffset: { width: 0, height: -4 },
-        shadowOpacity: 0.08,
-        shadowRadius: 10,
-        elevation: 12,
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.05,
+        shadowRadius: 8,
+        elevation: 2,
     },
     totalInfo: {
         marginRight: 16,
@@ -1057,6 +1342,93 @@ const styles = StyleSheet.create({
         fontSize: 15,
         fontFamily: 'Poppins-Bold',
         color: '#ffffff',
+    },
+    checkoutOptionsCard: {
+        backgroundColor: '#ffffff',
+        borderRadius: 18,
+        padding: 16,
+        marginHorizontal: 16,
+        marginBottom: 14,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.04,
+        shadowRadius: 8,
+        elevation: 2,
+    },
+    checkoutOptionHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        marginBottom: 6,
+    },
+    checkoutOptionTitle: {
+        flex: 1,
+        fontSize: 14,
+        fontFamily: 'Poppins-SemiBold',
+        color: '#1a1a1a',
+    },
+    changeLink: {
+        fontSize: 13,
+        fontFamily: 'Poppins-SemiBold',
+        color: '#258B3E',
+    },
+    selectedAddressText: {
+        fontSize: 13,
+        fontFamily: 'Poppins-Regular',
+        color: '#555555',
+    },
+    missingAddressText: {
+        fontSize: 13,
+        fontFamily: 'Poppins-Regular',
+        color: '#b45309',
+    },
+    optionDivider: {
+        height: 1,
+        backgroundColor: '#f0f0f0',
+        marginVertical: 12,
+    },
+    paymentMethodRow: {
+        flexDirection: 'row',
+        gap: 10,
+        marginTop: 8,
+    },
+    paymentMethodPill: {
+        flex: 1,
+        paddingVertical: 10,
+        paddingHorizontal: 10,
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: '#e5e7eb',
+        alignItems: 'center',
+        backgroundColor: '#f9fafb',
+    },
+    paymentMethodPillSelected: {
+        borderColor: '#258B3E',
+        backgroundColor: '#ebf7ed',
+    },
+    paymentMethodText: {
+        fontSize: 12,
+        fontFamily: 'Poppins-Medium',
+        color: '#555555',
+    },
+    paymentMethodTextSelected: {
+        color: '#1A632C',
+        fontFamily: 'Poppins-SemiBold',
+    },
+    issueBanner: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        marginTop: 10,
+        padding: 10,
+        borderRadius: 10,
+        backgroundColor: '#fef3c7',
+    },
+    issueBannerText: {
+        flex: 1,
+        fontSize: 12,
+        fontFamily: 'Poppins-Medium',
+        color: '#92400e',
     },
 });
 

@@ -1,79 +1,145 @@
 import React, { useEffect, useRef, useState } from 'react';
 import LocalizedText from '../../shared/i18n/LocalizedText';
-import { Animated, Easing, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
+import { Animated, Easing, PermissionsAndroid, Platform, RefreshControl, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
 import TouchableOpacity from '../../shared/components/AnimatedTouchableOpacity';
-import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+import { AnimatedCardEntrance } from '../../shared/components/AnimatedCardEntrance';
+import { createBottomTabNavigator, BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import Icon from '@react-native-vector-icons/feather';
-import AnimatedTabIcon from './AnimatedTabIcon';
+import FloatingPillTabBar from './FloatingPillTabBar';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import LogoutBottomSheet from '../../features/account/components/LogoutBottomSheet';
+import { useAuth } from '../../features/auth/context/AuthContext';
+import { OrderListSkeleton } from '../../shared/components/ShimmerSkeleton';
+import {
+  formatPaiseToRupees,
+} from '../../features/home/services/homeApi';
+import {
+  ActiveDeliveryOrderDetail,
+  deliveryApi,
+  DeliveryOffer,
+  DeliveryRiderProfile,
+  filterOffersWithinRadius,
+  LatLngDto,
+  RiderKycView,
+} from '../../features/delivery/services/deliveryApi';
+
+const OFFER_RADIUS_KM = 10;
+
+async function getCurrentDeviceLocation(): Promise<LatLngDto | null> {
+  try {
+    if (Platform.OS === 'android') {
+      const granted = await PermissionsAndroid.request(
+        PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
+      );
+      if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
+        return null;
+      }
+    }
+    const geo = (globalThis as { navigator?: { geolocation?: { getCurrentPosition?: Function } } })
+      ?.navigator?.geolocation;
+    const getCurrentPosition = geo?.getCurrentPosition;
+    if (!getCurrentPosition) {
+      return null;
+    }
+    return await new Promise<LatLngDto | null>((resolve) => {
+      getCurrentPosition.call(
+        geo,
+        (pos: { coords?: { latitude?: number; longitude?: number } }) => {
+          const lat = pos?.coords?.latitude;
+          const lng = pos?.coords?.longitude;
+          if (typeof lat === 'number' && typeof lng === 'number') {
+            resolve({ lat, lng });
+          } else {
+            resolve(null);
+          }
+        },
+        () => resolve(null),
+        { enableHighAccuracy: true, timeout: 5000, maximumAge: 10000 },
+      );
+    });
+  } catch {
+    return null;
+  }
+}
+import { useFeedback } from '../../shared/components/feedback/FeedbackProvider';
+import { ApiError } from '../../shared/api/apiClient';
 
 const Tab = createBottomTabNavigator();
-
-const ACTIVE_DELIVERY = {
-  orderId: 'SM-2048',
-  customer: 'Emma Wilson',
-  pickup: 'Whole Foods Market, 1440 P St NW, Washington, DC 20005',
-  dropoff: 'The White House, 1600 Pennsylvania Avenue NW, Washington, DC 20500',
-  distance: '2.4 km',
-  eta: '12 min',
-  earning: '₹8.50',
-};
 
 type DeliveryStatus = 'Active' | 'Completed';
 type DeliveryFilter = 'All' | DeliveryStatus;
 
-type DeliveryOrder = typeof ACTIVE_DELIVERY & {
+type DeliveryOrder = {
+  orderId: string;
+  customer: string;
+  pickup: string;
+  dropoff: string;
+  distance: string;
+  eta: string;
+  earning: string;
   status: DeliveryStatus;
   time: string;
 };
 
-const DELIVERY_ORDERS: DeliveryOrder[] = [
-  { ...ACTIVE_DELIVERY, status: 'Active', time: 'In progress' },
-  {
-    orderId: 'SM-2041',
-    customer: 'Oliver Smith',
-    pickup: 'Smart Mart Market',
-    dropoff: '72 Pine Street, Brookside',
-    distance: '3.1 km',
-    eta: 'Delivered',
-    earning: '₹12.00',
-    status: 'Completed',
-    time: '10:24 AM',
-  },
-  {
-    orderId: 'SM-2036',
-    customer: 'Sophia Johnson',
-    pickup: 'Smart Mart Market',
-    dropoff: '5 Lakeview Road, Brookside',
-    distance: '4.6 km',
-    eta: 'Delivered',
-    earning: '₹22.00',
-    status: 'Completed',
-    time: '9:15 AM',
-  },
-];
+const ACTIVE_DELIVERY: Omit<DeliveryOrder, 'status' | 'time'> = {
+  orderId: '',
+  customer: '',
+  pickup: '',
+  dropoff: '',
+  distance: '—',
+  eta: '—',
+  earning: '₹0',
+};
 
-const DashboardTabIcon = ({ color, size, focused }: { color: string; size: number; focused: boolean }) => (
-  <AnimatedTabIcon name="home" size={size} color={color} focused={focused} />
-);
+const DELIVERY_ORDERS: DeliveryOrder[] = [];
 
-const DeliveriesTabIcon = ({ color, size, focused }: { color: string; size: number; focused: boolean }) => (
-  <AnimatedTabIcon name="package" size={size} color={color} focused={focused} />
-);
+type FeatherIconName = React.ComponentProps<typeof Icon>['name'];
 
-const ProfileTabIcon = ({ color, size, focused }: { color: string; size: number; focused: boolean }) => (
-  <AnimatedTabIcon name="user" size={size} color={color} focused={focused} />
+const getDeliveryTabIcon = (routeName: string): FeatherIconName => {
+  if (routeName === 'Dashboard') return 'home';
+  if (routeName === 'Deliveries') return 'package';
+  return 'user';
+};
+
+const renderDeliveryTabBar = (props: BottomTabBarProps) => (
+  <FloatingPillTabBar {...props} getIconName={getDeliveryTabIcon} />
 );
 
 const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
   const insets = useSafeAreaInsets();
+  const { isAuthenticated, user } = useAuth();
+  const isDelivery = isAuthenticated && user?.role === 'delivery';
+  const { showDialog, showToast } = useFeedback();
   const [isOnline, setIsOnline] = useState(false);
+  const [togglingOnline, setTogglingOnline] = useState(false);
+  const [riderProfile, setRiderProfile] = useState<DeliveryRiderProfile | null>(null);
+  const [kyc, setKyc] = useState<RiderKycView | null>(null);
+  const [activeOrder, setActiveOrder] = useState<ActiveDeliveryOrderDetail | null>(null);
+  const [offers, setOffers] = useState<DeliveryOffer[]>([]);
+  const [answeringOfferId, setAnsweringOfferId] = useState<string | null>(null);
+  const [refreshingDashboard, setRefreshingDashboard] = useState(false);
   const headerAnim = useRef(new Animated.Value(0)).current;
   const statusAnim = useRef(new Animated.Value(0)).current;
   const statsAnim = useRef(new Animated.Value(0)).current;
   const activityAnim = useRef(new Animated.Value(0)).current;
   const onlinePulse = useRef(new Animated.Value(1)).current;
+  const radarAnim = useRef(new Animated.Value(0)).current;
+  const radarAnim2 = useRef(new Animated.Value(0)).current;
+  const toggleScale = useRef(new Animated.Value(1)).current;
+  const orbitSpin = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    const spinLoop = Animated.loop(
+      Animated.timing(orbitSpin, {
+        toValue: 1,
+        duration: 12000,
+        easing: Easing.linear,
+        useNativeDriver: true,
+      }),
+    );
+    spinLoop.start();
+    return () => spinLoop.stop();
+  }, [orbitSpin]);
   const heroFloat = useRef(new Animated.Value(0)).current;
   const activityPulse = useRef(new Animated.Value(1)).current;
 
@@ -154,8 +220,146 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
   }, [activityPulse]);
 
   useEffect(() => {
+    if (!isDelivery) {
+      return;
+    }
+    let mounted = true;
+    const loadDashboard = () => {
+      Promise.allSettled([
+        deliveryApi.getProfile(),
+        deliveryApi.getActiveOrder(),
+        deliveryApi.getOffers(),
+        deliveryApi.getKyc(),
+      ]).then(([profileRes, activeRes, offersRes, kycRes]) => {
+        if (!mounted) {
+          return;
+        }
+        if (profileRes.status === 'fulfilled') {
+          setRiderProfile(profileRes.value);
+          setIsOnline(profileRes.value.isOnline);
+        }
+        if (activeRes.status === 'fulfilled') {
+          setActiveOrder(activeRes.value);
+        }
+        if (offersRes.status === 'fulfilled') {
+          setOffers(filterOffersWithinRadius(offersRes.value || [], OFFER_RADIUS_KM));
+        }
+        if (kycRes.status === 'fulfilled') {
+          setKyc(kycRes.value);
+        }
+      });
+    };
+    loadDashboard();
+    const unsub = navigation?.addListener?.('focus', loadDashboard);
+    return () => {
+      mounted = false;
+      if (typeof unsub === 'function') unsub();
+    };
+  }, [isDelivery, navigation]);
+
+  useEffect(() => {
+    if (!isDelivery || !isOnline) return;
+    const interval = setInterval(() => {
+      deliveryApi
+        .getOffers()
+        .then((list) => setOffers(filterOffersWithinRadius(list || [], OFFER_RADIUS_KM)))
+        .catch(() => {});
+    }, 10000);
+    return () => clearInterval(interval);
+  }, [isDelivery, isOnline]);
+
+  useEffect(() => {
+    if (!isDelivery || activeOrder?.status !== 'out_for_delivery') return;
+    const interval = setInterval(async () => {
+      const loc = await getCurrentDeviceLocation();
+      if (loc) {
+        deliveryApi.recordLocation(loc.lat, loc.lng).catch(() => {});
+      }
+    }, 10000);
+    return () => clearInterval(interval);
+  }, [isDelivery, activeOrder?.status]);
+
+  const handleAcceptOffer = async (offerId: string) => {
+    if (answeringOfferId) return;
+    setAnsweringOfferId(offerId);
+    try {
+      const accepted = await deliveryApi.acceptOffer(offerId);
+      setActiveOrder(accepted.order);
+      setOffers((prev) => prev.filter((o) => o.id !== offerId));
+      showToast('Delivery offer accepted!', 'success');
+    } catch (error) {
+      const msg = error instanceof ApiError ? error.message : 'Unable to accept offer';
+      showDialog('Accept failed', msg);
+    } finally {
+      setAnsweringOfferId(null);
+    }
+  };
+
+  const handleRejectOffer = async (offerId: string) => {
+    if (answeringOfferId) return;
+    setAnsweringOfferId(offerId);
+    try {
+      const remaining = await deliveryApi.rejectOffer(offerId);
+      setOffers(filterOffersWithinRadius(remaining || [], OFFER_RADIUS_KM));
+    } catch (error) {
+      const msg = error instanceof ApiError ? error.message : 'Unable to reject offer';
+      showDialog('Reject failed', msg);
+    } finally {
+      setAnsweringOfferId(null);
+    }
+  };
+
+  const kycStatusLower = (kyc?.status || 'not_started').toLowerCase();
+  const isKycVerified = !isDelivery || (kyc !== null && kycStatusLower === 'verified');
+
+  const handleToggleOnline = async () => {
+    if (togglingOnline) {
+      return;
+    }
+    const nextOnline = !isOnline;
+    if (nextOnline && !isKycVerified) {
+      const message =
+        kycStatusLower === 'submitted'
+          ? 'Your documents are currently under admin review. You can go online and receive orders once approved.'
+          : 'Please submit your vehicle & KYC documents first. An admin must approve them before you can receive orders.';
+      showDialog('Verification required', message);
+      if (kycStatusLower !== 'submitted') {
+        navigation.navigate('DeliveryVehicleDocumentsScreen');
+      }
+      return;
+    }
+    setTogglingOnline(true);
+    setIsOnline(nextOnline);
+    try {
+      let coords: LatLngDto | null = null;
+      if (nextOnline) {
+        coords = (await getCurrentDeviceLocation()) ?? riderProfile?.currentLocation ?? null;
+      }
+      const updated = await deliveryApi.setAvailability(nextOnline, nextOnline, coords);
+      setRiderProfile(updated);
+      setIsOnline(updated.isOnline);
+      if (updated.isOnline && isDelivery) {
+        const nearbyOffers = await deliveryApi.getOffers().catch(() => []);
+        setOffers(filterOffersWithinRadius(nearbyOffers, OFFER_RADIUS_KM));
+      } else {
+        setOffers([]);
+      }
+    } catch (error) {
+      setIsOnline(!nextOnline);
+      const message =
+        error instanceof ApiError
+          ? error.message
+          : 'Unable to update availability right now.';
+      showDialog('Status update failed', message);
+    } finally {
+      setTogglingOnline(false);
+    }
+  };
+
+  useEffect(() => {
     if (!isOnline) {
       onlinePulse.setValue(1);
+      radarAnim.setValue(0);
       return;
     }
 
@@ -173,10 +377,47 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
         }),
       ]),
     );
+    const radar = Animated.loop(
+      Animated.sequence([
+        Animated.timing(radarAnim, {
+          toValue: 1,
+          duration: 1500,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(radarAnim, {
+          toValue: 0,
+          duration: 0,
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    const radar2 = Animated.loop(
+      Animated.sequence([
+        Animated.delay(750),
+        Animated.timing(radarAnim2, {
+          toValue: 1,
+          duration: 1500,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(radarAnim2, {
+          toValue: 0,
+          duration: 0,
+          useNativeDriver: true,
+        }),
+      ]),
+    );
     pulse.start();
+    radar.start();
+    radar2.start();
 
-    return () => pulse.stop();
-  }, [isOnline, onlinePulse]);
+    return () => {
+      pulse.stop();
+      radar.stop();
+      radar2.stop();
+    };
+  }, [isOnline, onlinePulse, radarAnim, radarAnim2]);
 
   return (
     <View style={styles.safeArea}>
@@ -184,6 +425,35 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
       <ScrollView
         contentContainerStyle={styles.dashboardContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshingDashboard}
+            onRefresh={() => {
+              if (!isDelivery) return;
+              setRefreshingDashboard(true);
+              Promise.allSettled([
+                deliveryApi.getProfile(),
+                deliveryApi.getActiveOrder(),
+                deliveryApi.getOffers(),
+                deliveryApi.getKyc(),
+              ])
+                .then(([profileRes, activeRes, offersRes, kycRes]) => {
+                  if (profileRes.status === 'fulfilled') {
+                    setRiderProfile(profileRes.value);
+                    setIsOnline(profileRes.value.isOnline);
+                  }
+                  if (activeRes.status === 'fulfilled') setActiveOrder(activeRes.value);
+                  if (offersRes.status === 'fulfilled') {
+                    setOffers(filterOffersWithinRadius(offersRes.value || [], OFFER_RADIUS_KM));
+                  }
+                  if (kycRes.status === 'fulfilled') setKyc(kycRes.value);
+                })
+                .finally(() => setRefreshingDashboard(false));
+            }}
+            colors={['#258B3E']}
+            tintColor="#258B3E"
+          />
+        }
       >
         <Animated.View
           style={[
@@ -224,7 +494,21 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
                 },
               ]}
             >
-              <View style={styles.heroOrbit} />
+              <Animated.View
+                style={[
+                  styles.heroOrbit,
+                  {
+                    transform: [
+                      {
+                        rotate: orbitSpin.interpolate({
+                          inputRange: [0, 1],
+                          outputRange: ['0deg', '360deg'],
+                        }),
+                      },
+                    ],
+                  },
+                ]}
+              />
               <View style={styles.heroRoute}>
                 <View style={styles.routeDot} />
                 <View style={styles.routeDash} />
@@ -236,9 +520,14 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
               <View style={styles.heroAvatar}>
                 <Icon name="truck" size={30} color="#258B3E" />
               </View>
-              <View style={styles.heroSparkle}>
+              <Animated.View
+                style={[
+                  styles.heroSparkle,
+                  { transform: [{ scale: onlinePulse }] },
+                ]}
+              >
                 <Icon name="star" size={12} color="#f3bc4d" />
-              </View>
+              </Animated.View>
             </Animated.View>
           </View>
           <LocalizedText style={styles.headerSubtitle}>
@@ -246,16 +535,32 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
           </LocalizedText>
           <View style={styles.headerFooter}>
             <View style={styles.todayBadge}>
-              <Icon name="sun" size={14} color="#ffffff" />
-              <LocalizedText style={styles.todayBadgeText}>YOUR SHIFT</LocalizedText>
+              <Icon name="star" size={13} color="#f3bc4d" />
+              <LocalizedText style={styles.todayBadgeText}>
+                {`${(riderProfile?.rating ?? 5).toFixed(1)} • ${riderProfile?.completedCount ?? 0} TRIPS`}
+              </LocalizedText>
             </View>
-            <LocalizedText style={styles.shiftTime}>Have a great day!</LocalizedText>
+            <View style={styles.todayBadge}>
+              <View
+                style={{
+                  width: 7,
+                  height: 7,
+                  borderRadius: 4,
+                  backgroundColor: isOnline ? '#b9ef5b' : 'rgba(255,255,255,0.45)',
+                  marginRight: 6,
+                }}
+              />
+              <LocalizedText style={styles.todayBadgeText}>
+                {isOnline ? 'LIVE' : 'STANDBY'}
+              </LocalizedText>
+            </View>
           </View>
         </Animated.View>
 
         <Animated.View
           style={[
             styles.statusCard,
+            isOnline && { borderWidth: 1, borderColor: 'rgba(37, 139, 62, 0.25)' },
             {
               opacity: statusAnim,
               transform: [
@@ -275,20 +580,51 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
             },
           ]}
         >
-          <Animated.View
-            style={[
-              styles.statusIconWrap,
-              isOnline && styles.statusIconOnline,
-              { transform: [{ scale: onlinePulse }] },
-            ]}
-          >
-            {isOnline && <View style={styles.statusOnlineDot} />}
-            <Icon
-              name={isOnline ? 'radio' : 'power'}
-              size={21}
-              color={isOnline ? '#ffffff' : '#818b83'}
-            />
-          </Animated.View>
+          <View style={{ position: 'relative', justifyContent: 'center', alignItems: 'center' }}>
+            {isOnline && (
+              <>
+                <Animated.View
+                  pointerEvents="none"
+                  style={{
+                    position: 'absolute',
+                    width: 48,
+                    height: 48,
+                    borderRadius: 24,
+                    backgroundColor: 'rgba(37, 139, 62, 0.25)',
+                    opacity: radarAnim.interpolate({ inputRange: [0, 1], outputRange: [0.75, 0] }),
+                    transform: [{ scale: radarAnim.interpolate({ inputRange: [0, 1], outputRange: [1, 1.65] }) }],
+                  }}
+                />
+                <Animated.View
+                  pointerEvents="none"
+                  style={{
+                    position: 'absolute',
+                    width: 48,
+                    height: 48,
+                    borderRadius: 24,
+                    borderWidth: 1.5,
+                    borderColor: 'rgba(37, 139, 62, 0.45)',
+                    opacity: radarAnim2.interpolate({ inputRange: [0, 1], outputRange: [0.8, 0] }),
+                    transform: [{ scale: radarAnim2.interpolate({ inputRange: [0, 1], outputRange: [1, 1.85] }) }],
+                  }}
+                />
+              </>
+            )}
+            <Animated.View
+              style={[
+                styles.statusIconWrap,
+                isOnline && styles.statusIconOnline,
+                { transform: [{ scale: onlinePulse }] },
+              ]}
+            >
+              {isOnline && <View style={styles.statusOnlineDot} />}
+              <Icon
+                name={isOnline ? 'radio' : 'power'}
+                size={21}
+                color={isOnline ? '#ffffff' : '#818b83'}
+              />
+            </Animated.View>
+          </View>
           <View style={styles.statusCopy}>
             <LocalizedText style={styles.cardTitle}>
               {isOnline ? 'You’re online' : 'You’re offline'}
@@ -299,28 +635,78 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
                 : 'Go online when you’re ready to work.'}
             </LocalizedText>
           </View>
-          <TouchableOpacity
-            accessibilityRole="switch"
-            accessibilityState={{ checked: isOnline }}
-            onPress={() => setIsOnline((online) => !online)}
-            style={[
-              styles.statusButton,
-              isOnline && styles.onlineButton,
-              !isOnline && styles.statusButtonReady,
-            ]}
-            activeOpacity={0.8}
-          >
-            {!isOnline && <View style={styles.buttonStatusDot} />}
-            <LocalizedText
+          <Animated.View style={{ transform: [{ scale: toggleScale }] }}>
+            <TouchableOpacity
+              accessibilityRole="switch"
+              accessibilityState={{ checked: isOnline }}
+              onPress={() => {
+                Animated.sequence([
+                  Animated.spring(toggleScale, { toValue: 0.9, friction: 6, tension: 220, useNativeDriver: true }),
+                  Animated.spring(toggleScale, { toValue: 1, friction: 4, tension: 160, useNativeDriver: true }),
+                ]).start();
+                handleToggleOnline();
+              }}
+              disabled={togglingOnline}
               style={[
-                styles.statusButtonText,
-                isOnline ? styles.onlineButtonText : styles.readyButtonText,
+                styles.statusButton,
+                isOnline && styles.onlineButton,
+                !isOnline && styles.statusButtonReady,
               ]}
+              activeOpacity={0.8}
             >
-              {isOnline ? 'Go offline' : 'Go online'}
-            </LocalizedText>
-          </TouchableOpacity>
+              {!isOnline && <View style={styles.buttonStatusDot} />}
+              <LocalizedText
+                style={[
+                  styles.statusButtonText,
+                  isOnline ? styles.onlineButtonText : styles.readyButtonText,
+                ]}
+              >
+                {isOnline ? 'Go offline' : 'Go online'}
+              </LocalizedText>
+            </TouchableOpacity>
+          </Animated.View>
         </Animated.View>
+
+        {isDelivery && kyc && kycStatusLower !== 'verified' && (
+          <AnimatedCardEntrance index={1}>
+          <TouchableOpacity
+            activeOpacity={0.85}
+            onPress={() => navigation.navigate('DeliveryVehicleDocumentsScreen')}
+            style={{
+              backgroundColor: kycStatusLower === 'rejected' ? '#fef2f2' : '#fffbeb',
+              borderWidth: 1,
+              borderColor: kycStatusLower === 'rejected' ? '#fecaca' : '#fde68a',
+              borderRadius: 16,
+              padding: 14,
+              marginBottom: 14,
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 12,
+            }}
+          >
+            <Icon
+              name={kycStatusLower === 'rejected' ? 'alert-circle' : 'shield'}
+              size={20}
+              color={kycStatusLower === 'rejected' ? '#dc2626' : '#d97706'}
+            />
+            <View style={{ flex: 1 }}>
+              <LocalizedText style={{ fontWeight: '700', fontSize: 13, color: '#1a1a1a' }}>
+                {kycStatusLower === 'submitted'
+                  ? 'Documents pending admin approval'
+                  : kycStatusLower === 'rejected'
+                    ? 'Documents rejected — action needed'
+                    : 'Submit your documents to receive orders'}
+              </LocalizedText>
+              <LocalizedText style={{ fontSize: 12, color: '#4b5563', marginTop: 2 }}>
+                {kycStatusLower === 'submitted'
+                  ? 'Tap to view your submitted KYC details.'
+                  : kyc?.rejectedReason || 'Tap to add Aadhaar, PAN, Driving Licence & Vehicle details.'}
+              </LocalizedText>
+            </View>
+            <Icon name="chevron-right" size={18} color="#6b7280" />
+          </TouchableOpacity>
+          </AnimatedCardEntrance>
+        )}
 
         <Animated.View
           style={{
@@ -347,22 +733,70 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
           </View>
 
           <View style={styles.statsRow}>
-            <View style={[styles.statCard, styles.deliveryStatCard]}>
-              <View style={[styles.statIcon, styles.deliveryStatIcon]}>
-                <Icon name="package" size={19} color="#258B3E" />
-              </View>
-              <LocalizedText style={styles.statValue}>3</LocalizedText>
-              <LocalizedText style={styles.statLabel}>Deliveries</LocalizedText>
-              <LocalizedText style={styles.statFootnote}>today</LocalizedText>
-            </View>
-            <View style={[styles.statCard, styles.earningsStatCard]}>
-              <View style={[styles.statIcon, styles.earningsStatIcon]}>
-                <Icon name="dollar-sign" size={19} color="#dc9b23" />
-              </View>
-              <LocalizedText style={styles.statValue}>₹42.50</LocalizedText>
+            <AnimatedCardEntrance index={1} style={{ flex: 1 }}>
+              <TouchableOpacity
+                activeOpacity={0.85}
+                onPress={() => navigation.navigate('Deliveries')}
+                style={[styles.statCard, styles.deliveryStatCard]}
+              >
+                <Animated.View
+                  style={[
+                    styles.statIcon,
+                    styles.deliveryStatIcon,
+                    {
+                      transform: [
+                        {
+                          translateY: heroFloat.interpolate({
+                            inputRange: [0, 1],
+                            outputRange: [0, -3],
+                          }),
+                        },
+                      ],
+                    },
+                  ]}
+                >
+                  <Icon name="package" size={19} color="#258B3E" />
+                </Animated.View>
+                <LocalizedText style={styles.statValue}>
+                  {riderProfile ? String(riderProfile.today.deliveries) : '0'}
+                </LocalizedText>
+                <LocalizedText style={styles.statLabel}>Deliveries</LocalizedText>
+                <LocalizedText style={styles.statFootnote}>today →</LocalizedText>
+              </TouchableOpacity>
+            </AnimatedCardEntrance>
+            <AnimatedCardEntrance index={2} style={{ flex: 1 }}>
+              <TouchableOpacity
+                activeOpacity={0.85}
+                onPress={() => navigation.navigate('EarningsScreen')}
+                style={[styles.statCard, styles.earningsStatCard]}
+              >
+                <Animated.View
+                  style={[
+                    styles.statIcon,
+                    styles.earningsStatIcon,
+                    {
+                      transform: [
+                        {
+                          translateY: heroFloat.interpolate({
+                            inputRange: [0, 1],
+                            outputRange: [-3, 0],
+                          }),
+                        },
+                      ],
+                    },
+                  ]}
+                >
+                  <Icon name="dollar-sign" size={19} color="#dc9b23" />
+                </Animated.View>
+              <LocalizedText style={styles.statValue}>
+                {riderProfile
+                  ? formatPaiseToRupees(riderProfile.today.earningsPaise)
+                  : '₹0'}
+              </LocalizedText>
               <LocalizedText style={styles.statLabel}>Earnings</LocalizedText>
-              <LocalizedText style={styles.statFootnote}>earned today</LocalizedText>
-            </View>
+              <LocalizedText style={styles.statFootnote}>earned today →</LocalizedText>
+            </TouchableOpacity>
+            </AnimatedCardEntrance>
           </View>
         </Animated.View>
 
@@ -382,29 +816,126 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
           <View style={styles.sectionHeadingRow}>
             <View>
               <LocalizedText style={styles.sectionTitle}>Active delivery</LocalizedText>
-              <LocalizedText style={styles.sectionHint}>Order assigned to your route</LocalizedText>
+              <LocalizedText style={styles.sectionHint}>
+                {isDelivery && !activeOrder
+                  ? offers.length > 0
+                    ? 'New delivery offers waiting'
+                    : 'No order assigned yet'
+                  : 'Order assigned to your route'}
+              </LocalizedText>
             </View>
-            <View style={styles.nextDeliveryBadge}>
-              <Animated.View
-                style={[
-                  styles.orderStatusDot,
-                  { transform: [{ scale: activityPulse }] },
-                ]}
-              />
-              <LocalizedText style={styles.nextDeliveryBadgeText}>IN PROGRESS</LocalizedText>
-            </View>
+            {activeOrder && (
+              <View style={styles.nextDeliveryBadge}>
+                <Animated.View
+                  style={[
+                    styles.orderStatusDot,
+                    { transform: [{ scale: activityPulse }] },
+                  ]}
+                />
+                <LocalizedText style={styles.nextDeliveryBadgeText}>IN PROGRESS</LocalizedText>
+              </View>
+            )}
           </View>
+          {!activeOrder ? (
+            offers.length > 0 ? (
+              offers.map((offer, idx) => (
+                <AnimatedCardEntrance key={offer.id} index={idx}>
+                <View style={[styles.deliveryCard, { marginBottom: 12 }]}>
+                  <View style={styles.deliveryCardTop}>
+                    <View style={styles.orderIcon}>
+                      <Icon name="bell" size={21} color="#258B3E" />
+                    </View>
+                    <View style={styles.orderDetails}>
+                      <LocalizedText style={styles.orderId}>Offer #{offer.orderNo}</LocalizedText>
+                      <LocalizedText style={styles.orderCustomer}>
+                        {offer.itemCount} items · {offer.distanceKm != null ? `${offer.distanceKm.toFixed(1)} km` : 'Nearby'}
+                      </LocalizedText>
+                    </View>
+                    <View style={styles.earningBadge}>
+                      <LocalizedText style={styles.earningAmount}>
+                        {formatPaiseToRupees(offer.payoutPaise)}
+                      </LocalizedText>
+                      <LocalizedText style={styles.earningCaption}>PAYOUT</LocalizedText>
+                    </View>
+                  </View>
+                  <View style={styles.routeDivider} />
+                  <View style={styles.routeLocations}>
+                    <View style={styles.routeLocation}>
+                      <LocalizedText style={styles.routeLabel}>PICK UP</LocalizedText>
+                      <LocalizedText style={styles.routeAddress}>{offer.pickup?.address || offer.pickup?.label}</LocalizedText>
+                    </View>
+                    <View style={styles.routeLocation}>
+                      <LocalizedText style={styles.routeLabel}>DROP OFF</LocalizedText>
+                      <LocalizedText style={styles.routeAddress}>{offer.drop?.address || offer.drop?.label}</LocalizedText>
+                    </View>
+                  </View>
+                  <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
+                    <TouchableOpacity
+                      style={{ flex: 1, paddingVertical: 11, borderRadius: 12, borderWidth: 1, borderColor: '#d1d5db', alignItems: 'center' }}
+                      disabled={answeringOfferId === offer.id}
+                      onPress={() => handleRejectOffer(offer.id)}
+                    >
+                      <LocalizedText style={{ color: '#4b5563', fontWeight: '600' }}>Decline</LocalizedText>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={{ flex: 1, paddingVertical: 11, borderRadius: 12, backgroundColor: '#258B3E', alignItems: 'center' }}
+                      disabled={answeringOfferId === offer.id}
+                      onPress={() => handleAcceptOffer(offer.id)}
+                    >
+                      <LocalizedText style={{ color: '#ffffff', fontWeight: '700' }}>
+                        {answeringOfferId === offer.id ? 'Accepting...' : 'Accept'}
+                      </LocalizedText>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+                </AnimatedCardEntrance>
+              ))
+            ) : (
+              <View style={[styles.deliveryCard, { alignItems: 'center', paddingVertical: 28 }]}>
+                <Animated.View
+                  style={{
+                    transform: [
+                      {
+                        translateY: heroFloat.interpolate({
+                          inputRange: [0, 1],
+                          outputRange: [0, -6],
+                        }),
+                      },
+                    ],
+                  }}
+                >
+                  <Icon name="package" size={32} color={isOnline ? '#258B3E' : '#9ca3af'} />
+                </Animated.View>
+                <LocalizedText style={[styles.orderId, { marginTop: 10 }]}>
+                  No active delivery
+                </LocalizedText>
+                <LocalizedText style={[styles.orderCustomer, { textAlign: 'center', marginTop: 4 }]}>
+                  {isOnline
+                    ? 'You are online. New delivery requests will appear here.'
+                    : 'Go online when you are ready to receive delivery requests.'}
+                </LocalizedText>
+              </View>
+            )
+          ) : (
           <View style={styles.deliveryCard}>
             <View style={styles.deliveryCardTop}>
               <View style={styles.orderIcon}>
                 <Icon name="package" size={21} color="#258B3E" />
               </View>
               <View style={styles.orderDetails}>
-                <LocalizedText style={styles.orderId}>Order #{ACTIVE_DELIVERY.orderId}</LocalizedText>
-                <LocalizedText style={styles.orderCustomer}>{ACTIVE_DELIVERY.customer}</LocalizedText>
+                <LocalizedText style={styles.orderId}>
+                  Order #{activeOrder?.orderNo ?? ACTIVE_DELIVERY.orderId}
+                </LocalizedText>
+                <LocalizedText style={styles.orderCustomer}>
+                  {activeOrder?.customerName ?? ACTIVE_DELIVERY.customer}
+                </LocalizedText>
               </View>
               <View style={styles.earningBadge}>
-                <LocalizedText style={styles.earningAmount}>{ACTIVE_DELIVERY.earning}</LocalizedText>
+                <LocalizedText style={styles.earningAmount}>
+                  {activeOrder?.payoutPaise !== undefined
+                    ? formatPaiseToRupees(activeOrder.payoutPaise)
+                    : ACTIVE_DELIVERY.earning}
+                </LocalizedText>
                 <LocalizedText style={styles.earningCaption}>EARNING</LocalizedText>
               </View>
             </View>
@@ -421,11 +952,15 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
               <View style={styles.routeLocations}>
                 <View style={styles.routeLocation}>
                   <LocalizedText style={styles.routeLabel}>PICK UP</LocalizedText>
-                  <LocalizedText style={styles.routeAddress}>{ACTIVE_DELIVERY.pickup}</LocalizedText>
+                  <LocalizedText style={styles.routeAddress}>
+                    {activeOrder?.pickup?.address || activeOrder?.pickup?.label || ACTIVE_DELIVERY.pickup}
+                  </LocalizedText>
                 </View>
                 <View style={styles.routeLocation}>
                   <LocalizedText style={styles.routeLabel}>DROP OFF</LocalizedText>
-                  <LocalizedText style={styles.routeAddress}>{ACTIVE_DELIVERY.dropoff}</LocalizedText>
+                  <LocalizedText style={styles.routeAddress}>
+                    {activeOrder?.drop?.address || activeOrder?.drop?.label || ACTIVE_DELIVERY.dropoff}
+                  </LocalizedText>
                 </View>
               </View>
             </View>
@@ -433,18 +968,39 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
             <View style={styles.deliveryCardFooter}>
               <View style={styles.deliveryMeta}>
                 <Icon name="navigation" size={14} color="#258B3E" />
-                <LocalizedText style={styles.deliveryMetaText}>{ACTIVE_DELIVERY.distance}</LocalizedText>
+                <LocalizedText style={styles.deliveryMetaText}>
+                  {activeOrder?.distanceKm != null ? `${activeOrder.distanceKm.toFixed(1)} km` : ACTIVE_DELIVERY.distance}
+                </LocalizedText>
               </View>
               <View style={styles.metaDivider} />
               <View style={styles.deliveryMeta}>
                 <Icon name="clock" size={14} color="#258B3E" />
-                <LocalizedText style={styles.deliveryMetaText}>{ACTIVE_DELIVERY.eta} away</LocalizedText>
+                <LocalizedText style={styles.deliveryMetaText}>
+                  {activeOrder?.etaMinutes != null ? `${activeOrder.etaMinutes} min` : ACTIVE_DELIVERY.eta} away
+                </LocalizedText>
               </View>
               <TouchableOpacity
                 accessibilityRole="button"
                 onPress={() =>
                   navigation.navigate('DeliveryOrderDetailsScreen', {
-                    order: { ...ACTIVE_DELIVERY, status: 'Active', time: 'In progress' },
+                    order: activeOrder
+                      ? {
+                          orderId: activeOrder.orderNo,
+                          backendOrderId: activeOrder.orderId,
+                          rawStatus: activeOrder.status,
+                          customer: activeOrder.customerName || 'Customer',
+                          customerPhone: activeOrder.customerPhone,
+                          pickup: activeOrder.pickup?.address || activeOrder.pickup?.label || 'Store',
+                          dropoff: activeOrder.drop?.address || activeOrder.drop?.label || 'Customer address',
+                          distance: activeOrder.distanceKm != null ? `${activeOrder.distanceKm.toFixed(1)} km` : '—',
+                          eta: activeOrder.etaMinutes != null ? `${activeOrder.etaMinutes} min` : '—',
+                          earning: formatPaiseToRupees(activeOrder.payoutPaise),
+                          items: activeOrder.items,
+                          codAmountPaise: activeOrder.payment?.codAmountPaise ?? 0,
+                          status: 'Active',
+                          time: 'In progress',
+                        }
+                      : { ...ACTIVE_DELIVERY, status: 'Active', time: 'In progress' },
                   })
                 }
                 style={styles.orderDetailsButton}
@@ -454,6 +1010,7 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
               </TouchableOpacity>
             </View>
           </View>
+          )}
         </Animated.View>
       </ScrollView>
     </View>
@@ -595,11 +1152,90 @@ const DeliveryOrderCard = ({
 };
 
 const DeliveriesScreen = ({ navigation }: { navigation: any }) => {
+  const { isAuthenticated, user } = useAuth();
+  const isDelivery = isAuthenticated && user?.role === 'delivery';
   const [filter, setFilter] = useState<DeliveryFilter>('All');
+  const [orders, setOrders] = useState<DeliveryOrder[]>(isDelivery ? [] : DELIVERY_ORDERS);
+  const [loadingOrders, setLoadingOrders] = useState(isDelivery);
+  const [riderProfile, setRiderProfile] = useState<DeliveryRiderProfile | null>(null);
+
+  useEffect(() => {
+    if (!isDelivery) {
+      setOrders(DELIVERY_ORDERS);
+      setRiderProfile(null);
+      return;
+    }
+    let mounted = true;
+    const loadDeliveries = () => {
+      Promise.allSettled([
+        deliveryApi.getProfile(),
+        deliveryApi.getActiveOrder(),
+        deliveryApi.getHistory(1, 20),
+      ]).then(([profileRes, activeRes, historyRes]) => {
+        if (!mounted) return;
+        if (profileRes.status === 'fulfilled') {
+          setRiderProfile(profileRes.value);
+        }
+        const list: DeliveryOrder[] = [];
+        if (activeRes.status === 'fulfilled' && activeRes.value) {
+          const a = activeRes.value;
+          list.push({
+            orderId: a.orderNo,
+            backendOrderId: a.orderId,
+            rawStatus: a.status,
+            customer: a.customerName || 'Customer',
+            customerPhone: a.customerPhone,
+            pickup: a.pickup?.address || a.pickup?.label || 'Store',
+            dropoff: a.drop?.address || a.drop?.label || 'Customer address',
+            distance: a.distanceKm != null ? `${a.distanceKm.toFixed(1)} km` : '—',
+            eta: a.etaMinutes != null ? `${a.etaMinutes} min` : '—',
+            earning: formatPaiseToRupees(a.payoutPaise),
+            items: a.items,
+            codAmountPaise: a.payment?.codAmountPaise ?? 0,
+            status: 'Active',
+            time: 'In progress',
+          } as DeliveryOrder);
+        }
+        if (historyRes.status === 'fulfilled') {
+          for (const h of historyRes.value.data || []) {
+            list.push({
+              orderId: h.orderNo,
+              customer: `${h.city} (${h.pincode})`,
+              pickup: 'Store pickup',
+              dropoff: `${h.city} - ${h.pincode}`,
+              distance: h.distanceKm != null ? `${h.distanceKm.toFixed(1)} km` : '—',
+              eta: h.status === 'delivered' ? 'Delivered' : h.status,
+              earning: formatPaiseToRupees(h.payoutPaise),
+              status: 'Completed',
+              time: h.deliveredAt ? new Date(h.deliveredAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Completed',
+            });
+          }
+        }
+        setOrders(list);
+        setLoadingOrders(false);
+      });
+    };
+    loadDeliveries();
+    const unsub = navigation?.addListener?.('focus', loadDeliveries);
+    return () => {
+      mounted = false;
+      if (typeof unsub === 'function') unsub();
+    };
+  }, [isDelivery, navigation]);
+
+  const completedCount = orders.filter((o) => o.status === 'Completed').length;
+  const activeCount = orders.filter((o) => o.status === 'Active').length;
+  const todayDeliveries = isDelivery
+    ? (riderProfile?.today?.deliveries ?? 0)
+    : orders.length;
+  const todayEarnings = isDelivery
+    ? formatPaiseToRupees(riderProfile?.today?.earningsPaise ?? 0)
+    : '₹0';
+
   const visibleDeliveries =
     filter === 'All'
-      ? DELIVERY_ORDERS
-      : DELIVERY_ORDERS.filter((order) => order.status === filter);
+      ? orders
+      : orders.filter((order) => order.status === filter);
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
@@ -621,10 +1257,14 @@ const DeliveriesScreen = ({ navigation }: { navigation: any }) => {
             <Icon name="layers" size={19} color="#258B3E" />
           </View>
           <View style={styles.summaryCopy}>
-            <LocalizedText style={styles.summaryTitle}>3 deliveries today</LocalizedText>
-            <LocalizedText style={styles.summaryCaption}>2 completed · 1 in progress</LocalizedText>
+            <LocalizedText style={styles.summaryTitle}>
+              {todayDeliveries} {todayDeliveries === 1 ? 'delivery' : 'deliveries'} today
+            </LocalizedText>
+            <LocalizedText style={styles.summaryCaption}>
+              {completedCount} completed · {activeCount} in progress
+            </LocalizedText>
           </View>
-          <LocalizedText style={styles.summaryEarnings}>₹42.50</LocalizedText>
+          <LocalizedText style={styles.summaryEarnings}>{todayEarnings}</LocalizedText>
         </View>
 
         <View style={styles.filterRow}>
@@ -632,8 +1272,8 @@ const DeliveriesScreen = ({ navigation }: { navigation: any }) => {
             const isSelected = filter === option;
             const count =
               option === 'All'
-                ? DELIVERY_ORDERS.length
-                : DELIVERY_ORDERS.filter((order) => order.status === option).length;
+                ? orders.length
+                : orders.filter((order) => order.status === option).length;
 
             return (
               <TouchableOpacity
@@ -664,18 +1304,35 @@ const DeliveriesScreen = ({ navigation }: { navigation: any }) => {
 
         <View style={styles.deliveryListHeading}>
           <LocalizedText style={styles.listSectionTitle}>
-            {filter === 'All' ? 'Today’s orders' : `${filter} orders`}
+            {filter === 'All' ? 'All orders' : `${filter} orders`}
           </LocalizedText>
         </View>
 
-        {visibleDeliveries.map((order, index) => (
-          <DeliveryOrderCard
-            key={order.orderId}
-            order={order}
-            index={index}
-            onPress={() => navigation.navigate('DeliveryOrderDetailsScreen', { order })}
-          />
-        ))}
+        {loadingOrders && orders.length === 0 ? (
+          <OrderListSkeleton count={4} />
+        ) : visibleDeliveries.length === 0 ? (
+          <View style={[styles.deliveryCard, { alignItems: 'center', paddingVertical: 32 }]}>
+            <Icon name="package" size={32} color="#9ca3af" />
+            <LocalizedText style={[styles.orderId, { marginTop: 10 }]}>
+              No deliveries yet
+            </LocalizedText>
+            <LocalizedText style={[styles.orderCustomer, { textAlign: 'center', marginTop: 4 }]}>
+              {filter === 'All'
+                ? 'Your active and completed deliveries will appear here.'
+                : `No ${filter.toLowerCase()} deliveries found.`}
+            </LocalizedText>
+          </View>
+        ) : (
+          visibleDeliveries.map((order, index) => (
+            <AnimatedCardEntrance key={order.orderId} index={index}>
+              <DeliveryOrderCard
+                order={order}
+                index={index}
+                onPress={() => navigation.navigate('DeliveryOrderDetailsScreen', { order })}
+              />
+            </AnimatedCardEntrance>
+          ))
+        )}
       </ScrollView>
     </SafeAreaView>
   );
@@ -742,6 +1399,7 @@ const DELIVERY_PROFILE_OPTIONS: DeliveryProfileOption[] = [
 ];
 
 const DeliveryProfileScreen = ({ navigation }: { navigation: any }) => {
+  const { user, logout } = useAuth();
   const [showLogout, setShowLogout] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const headerAnim = useRef(new Animated.Value(0)).current;
@@ -796,6 +1454,7 @@ const DeliveryProfileScreen = ({ navigation }: { navigation: any }) => {
   const handleLogout = async () => {
     setLoggingOut(true);
     try {
+      await logout();
       setShowLogout(false);
       navigation.getParent()?.reset({
         index: 0,
@@ -862,9 +1521,11 @@ const DeliveryProfileScreen = ({ navigation }: { navigation: any }) => {
             <Icon name="user" size={30} color="#258B3E" />
           </View>
           <View style={styles.deliveryProfileCopy}>
-            <LocalizedText style={styles.deliveryProfileName}>Delivery partner</LocalizedText>
+            <LocalizedText style={styles.deliveryProfileName}>
+              {user?.name || 'Delivery partner'}
+            </LocalizedText>
             <LocalizedText style={styles.deliveryProfileDescription}>
-              Manage your delivery account
+              {user?.phone || user?.email || 'Manage your delivery account'}
             </LocalizedText>
             <View style={styles.partnerBadge}>
               <Icon name="check-circle" size={12} color="#258B3E" />
@@ -884,7 +1545,7 @@ const DeliveryProfileScreen = ({ navigation }: { navigation: any }) => {
         <TouchableOpacity
           accessibilityRole="button"
           onPress={() =>
-            navigation.getParent().reset({
+            (navigation.getParent() ?? navigation).reset({
               index: 0,
               routes: [{ name: 'MainNavigation' }],
             })
@@ -978,7 +1639,7 @@ const DeliveryProfileScreen = ({ navigation }: { navigation: any }) => {
           <Icon name="log-out" size={18} color="#d64545" />
           <LocalizedText style={styles.profileLogoutText}>Log out</LocalizedText>
         </TouchableOpacity>
-        <LocalizedText style={styles.profileVersion}>Smart Mart Delivery · v1.0.0</LocalizedText>
+        <LocalizedText style={styles.profileVersion}>SmartMartKart Delivery · v1.0.0</LocalizedText>
       </ScrollView>
       <LogoutBottomSheet
         visible={showLogout}
@@ -992,34 +1653,20 @@ const DeliveryProfileScreen = ({ navigation }: { navigation: any }) => {
 
 const DeliveryNavigation = () => (
   <Tab.Navigator
+    backBehavior="history"
+    tabBar={renderDeliveryTabBar}
     screenOptions={{
       headerShown: false,
-      tabBarActiveTintColor: '#258B3E',
-      tabBarInactiveTintColor: '#777777',
-      tabBarLabelStyle: styles.tabLabel,
-      tabBarStyle: styles.tabBar,
-      animation: 'shift',
+      animation: 'fade',
       transitionSpec: {
         animation: 'timing',
-        config: { duration: 240 },
+        config: { duration: 160 },
       },
     }}
   >
-    <Tab.Screen
-      name="Dashboard"
-      component={DeliveryDashboard}
-      options={{ tabBarIcon: DashboardTabIcon }}
-    />
-    <Tab.Screen
-      name="Deliveries"
-      component={DeliveriesScreen}
-      options={{ tabBarIcon: DeliveriesTabIcon }}
-    />
-    <Tab.Screen
-      name="Profile"
-      component={DeliveryProfileScreen}
-      options={{ tabBarIcon: ProfileTabIcon }}
-    />
+    <Tab.Screen name="Dashboard" component={DeliveryDashboard} />
+    <Tab.Screen name="Deliveries" component={DeliveriesScreen} />
+    <Tab.Screen name="Profile" component={DeliveryProfileScreen} />
   </Tab.Navigator>
 );
 
@@ -1088,7 +1735,10 @@ const styles = StyleSheet.create({
     width: 88,
     height: 88,
     borderRadius: 44,
-    backgroundColor: 'rgba(255,255,255,0.12)',
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: 'rgba(255,255,255,0.35)',
+    backgroundColor: 'rgba(255,255,255,0.1)',
   },
   heroRoute: {
     position: 'absolute',
@@ -2085,10 +2735,16 @@ const styles = StyleSheet.create({
   tabBar: {
     backgroundColor: '#ffffff',
     borderTopWidth: 0,
-    elevation: 12,
-    height: 68,
-    paddingBottom: 8,
-    paddingTop: 6,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    elevation: 18,
+    shadowColor: '#1A632C',
+    shadowOffset: { width: 0, height: -6 },
+    shadowOpacity: 0.08,
+    shadowRadius: 16,
+    height: Platform.OS === 'ios' ? 84 : 72,
+    paddingBottom: Platform.OS === 'ios' ? 20 : 8,
+    paddingTop: 8,
   },
   tabLabel: {
     fontFamily: 'Poppins-Medium',

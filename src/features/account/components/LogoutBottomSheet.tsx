@@ -41,33 +41,35 @@ const LogoutBottomSheet = ({
       Animated.parallel([
         Animated.spring(slideAnim, {
           toValue: 0,
-          friction: 9,
-          tension: 65,
+          damping: 22,
+          stiffness: 220,
+          mass: 0.85,
           useNativeDriver: true,
         }),
         Animated.timing(backdropAnim, {
           toValue: 1,
-          duration: 280,
+          duration: 220,
           useNativeDriver: true,
         }),
-      ]).start(() => {
         Animated.spring(iconAnim, {
           toValue: 1,
-          friction: 5,
-          tension: 90,
+          delay: 70,
+          damping: 16,
+          stiffness: 220,
+          mass: 0.75,
           useNativeDriver: true,
-        }).start();
-      });
+        }),
+      ]).start();
     } else {
       Animated.parallel([
         Animated.timing(slideAnim, {
           toValue: SCREEN_HEIGHT,
-          duration: 260,
+          duration: 210,
           useNativeDriver: true,
         }),
         Animated.timing(backdropAnim, {
           toValue: 0,
-          duration: 240,
+          duration: 200,
           useNativeDriver: true,
         }),
       ]).start();

@@ -43,10 +43,47 @@ export const FeedbackProvider = ({ children }: React.PropsWithChildren) => {
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toastOpacity = useRef(new Animated.Value(0)).current;
   const toastTranslateY = useRef(new Animated.Value(-12)).current;
+  const dialogScale = useRef(new Animated.Value(0.86)).current;
+  const dialogOpacity = useRef(new Animated.Value(0)).current;
+  const dialogTranslateY = useRef(new Animated.Value(22)).current;
+  const dialogIconScale = useRef(new Animated.Value(0.7)).current;
 
   const showDialog = useCallback((title: string, message: string, actionLabel = 'OK') => {
     setDialog({ title, message, actionLabel });
-  }, []);
+    dialogScale.setValue(0.92);
+    dialogOpacity.setValue(0);
+    dialogTranslateY.setValue(14);
+    dialogIconScale.setValue(0.8);
+    Animated.parallel([
+      Animated.timing(dialogOpacity, {
+        toValue: 1,
+        duration: 180,
+        useNativeDriver: true,
+      }),
+      Animated.spring(dialogScale, {
+        toValue: 1,
+        damping: 20,
+        stiffness: 240,
+        mass: 0.8,
+        useNativeDriver: true,
+      }),
+      Animated.spring(dialogTranslateY, {
+        toValue: 0,
+        damping: 20,
+        stiffness: 240,
+        mass: 0.8,
+        useNativeDriver: true,
+      }),
+      Animated.spring(dialogIconScale, {
+        toValue: 1,
+        delay: 40,
+        damping: 16,
+        stiffness: 220,
+        mass: 0.75,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [dialogIconScale, dialogOpacity, dialogScale, dialogTranslateY]);
 
   const showToast = useCallback((message: string, kind: FeedbackKind = 'info') => {
     if (toastTimer.current) {
@@ -54,17 +91,18 @@ export const FeedbackProvider = ({ children }: React.PropsWithChildren) => {
     }
     setToast({ message, kind });
     toastOpacity.setValue(0);
-    toastTranslateY.setValue(-12);
+    toastTranslateY.setValue(-10);
     Animated.parallel([
       Animated.timing(toastOpacity, {
         toValue: 1,
-        duration: 180,
+        duration: 160,
         useNativeDriver: true,
       }),
       Animated.spring(toastTranslateY, {
         toValue: 0,
-        friction: 8,
-        tension: 90,
+        damping: 20,
+        stiffness: 240,
+        mass: 0.8,
         useNativeDriver: true,
       }),
     ]).start();
@@ -142,14 +180,29 @@ export const FeedbackProvider = ({ children }: React.PropsWithChildren) => {
             <View style={styles.backdrop} />
           </TouchableWithoutFeedback>
           {dialog && (
-            <View
+            <Animated.View
               accessibilityRole="alert"
               accessibilityViewIsModal
-              style={styles.dialog}
+              style={[
+                styles.dialog,
+                {
+                  opacity: dialogOpacity,
+                  transform: [
+                    { translateY: dialogTranslateY },
+                    { scale: dialogScale },
+                  ],
+                },
+              ]}
             >
-              <View style={styles.dialogIcon}>
-                <Icon name="info" size={23} color="#258B3E" />
-              </View>
+              <View style={styles.dialogAccentBar} />
+              <Animated.View
+                style={[
+                  styles.dialogIcon,
+                  { transform: [{ scale: dialogIconScale }] },
+                ]}
+              >
+                <Icon name="info" size={24} color="#258B3E" />
+              </Animated.View>
               <LocalizedText style={styles.dialogTitle}>{dialog.title}</LocalizedText>
               <LocalizedText style={styles.dialogMessage}>{dialog.message}</LocalizedText>
               <TouchableOpacity
@@ -160,7 +213,7 @@ export const FeedbackProvider = ({ children }: React.PropsWithChildren) => {
               >
                 <LocalizedText style={styles.dialogButtonText}>{dialog.actionLabel}</LocalizedText>
               </TouchableOpacity>
-            </View>
+            </Animated.View>
           )}
         </View>
       </Modal>
@@ -232,13 +285,22 @@ const styles = StyleSheet.create({
     elevation: 16,
   },
   dialogIcon: {
-    width: 52,
-    height: 52,
+    width: 56,
+    height: 56,
     borderRadius: 18,
     justifyContent: 'center',
     alignItems: 'center',
     marginBottom: 14,
     backgroundColor: '#eaf7ed',
+    borderWidth: 1,
+    borderColor: 'rgba(37, 139, 62, 0.16)',
+  },
+  dialogAccentBar: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(37, 139, 62, 0.25)',
+    marginBottom: 14,
   },
   dialogTitle: {
     color: '#1A632C',
@@ -256,13 +318,18 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   dialogButton: {
-    minWidth: 112,
+    width: '100%',
     marginTop: 22,
     paddingHorizontal: 24,
-    paddingVertical: 12,
-    borderRadius: 14,
+    paddingVertical: 13,
+    borderRadius: 15,
     alignItems: 'center',
     backgroundColor: '#258B3E',
+    shadowColor: '#258B3E',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.28,
+    shadowRadius: 8,
+    elevation: 5,
   },
   dialogButtonText: {
     color: '#ffffff',

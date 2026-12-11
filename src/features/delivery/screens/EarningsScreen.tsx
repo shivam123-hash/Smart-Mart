@@ -1,19 +1,14 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { Animated, Easing, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
+import { Animated, Easing, Modal, ScrollView, StatusBar, StyleSheet, TouchableWithoutFeedback, View } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useAuth } from '../../auth/context/AuthContext';
+import { formatPaiseToRupees } from '../../home/services/homeApi';
+import { deliveryApi, EarningsSummary, WalletSummary } from '../services/deliveryApi';
 
-const WEEKLY_EARNINGS = [
-  { day: 'M', amount: 12, label: '₹12' },
-  { day: 'T', amount: 22, label: '₹22' },
-  { day: 'W', amount: 18, label: '₹18' },
-  { day: 'T', amount: 24, label: '₹24' },
-  { day: 'F', amount: 20, label: '₹20' },
-  { day: 'S', amount: 42.5, label: '₹42.50' },
-  { day: 'S', amount: 30, label: '₹30' },
-];
+const WEEKLY_EARNINGS: { day: string; amount: number; label: string }[] = [];
 
 type EarningBreakdownItem = {
   title: string;
@@ -23,22 +18,137 @@ type EarningBreakdownItem = {
   color: string;
 };
 
-const EARNING_BREAKDOWN: EarningBreakdownItem[] = [
-  { title: 'Delivery earnings', subtitle: '3 completed deliveries', amount: '₹34.50', icon: 'package', color: '#258B3E' },
-  { title: 'Customer tips', subtitle: 'Tips from customers', amount: '₹6.00', icon: 'heart', color: '#e97878' },
-  { title: 'Peak hour bonus', subtitle: 'Busy hour incentive', amount: '₹2.00', icon: 'zap', color: '#d49a2a' },
+const EARNING_BREAKDOWN: EarningBreakdownItem[] = [];
+
+type PeriodId = '7d' | '14d' | '30d';
+
+const PERIOD_OPTIONS: { id: PeriodId; label: string; headerTitle: string; subtitle: string; days: number }[] = [
+  { id: '7d', label: 'This week', headerTitle: 'Weekly overview', subtitle: 'Your earnings over the last 7 days', days: 7 },
+  { id: '14d', label: 'Last 14 days', headerTitle: '14-day overview', subtitle: 'Your earnings over the last 14 days', days: 14 },
+  { id: '30d', label: 'Last 30 days', headerTitle: '30-day overview', subtitle: 'Your earnings over the last 30 days', days: 30 },
 ];
 
+function getDateRange(days: number): { from: string; to: string } {
+  const end = new Date();
+  const start = new Date(end);
+  start.setDate(end.getDate() - Math.max(0, days - 1));
+  return {
+    from: start.toISOString().slice(0, 10),
+    to: end.toISOString().slice(0, 10),
+  };
+}
+
 const EarningsScreen = ({ navigation }: { navigation: any }) => {
+  const { isAuthenticated, user } = useAuth();
+  const isDelivery = isAuthenticated && user?.role === 'delivery';
+  const [selectedPeriod, setSelectedPeriod] = useState<PeriodId>('7d');
+  const [showPeriodMenu, setShowPeriodMenu] = useState(false);
+  const [earnings, setEarnings] = useState<EarningsSummary | null>(null);
+  const [wallet, setWallet] = useState<WalletSummary | null>(null);
+
+  const activePeriod = PERIOD_OPTIONS.find((p) => p.id === selectedPeriod) ?? PERIOD_OPTIONS[0];
+
+  useEffect(() => {
+    if (!isDelivery) return;
+    let active = true;
+    const { from, to } = getDateRange(activePeriod.days);
+    Promise.allSettled([
+      deliveryApi.getEarnings(from, to),
+      deliveryApi.getWalletSummary(),
+    ]).then(([earningsRes, walletRes]) => {
+      if (!active) return;
+      if (earningsRes.status === 'fulfilled') setEarnings(earningsRes.value);
+      if (walletRes.status === 'fulfilled') setWallet(walletRes.value);
+    });
+    return () => {
+      active = false;
+    };
+  }, [activePeriod.days, isDelivery]);
+
+  const slicedDays = earnings?.byDay?.length
+    ? earnings.byDay.slice(-activePeriod.days)
+    : [];
+  const maxDayPayout = Math.max(100, ...slicedDays.map((d) => d.payoutPaise));
+  const weeklyBars = slicedDays.length
+    ? slicedDays.map((d) => ({
+        day: new Date(d.date).toLocaleDateString('en-US', { weekday: 'narrow' }) || d.date.slice(-2),
+        amount: Math.round((d.payoutPaise / maxDayPayout) * 63),
+        label: formatPaiseToRupees(d.payoutPaise),
+      }))
+    : WEEKLY_EARNINGS;
+
+  const breakdownItems: EarningBreakdownItem[] = earnings
+    ? [
+        {
+          title: 'Delivery earnings',
+          subtitle: `${earnings.deliveries} completed deliveries`,
+          amount: formatPaiseToRupees(earnings.payoutPaise),
+          icon: 'package',
+          color: '#258B3E',
+        },
+        {
+          title: 'COD collected',
+          subtitle: 'Cash collected from customers',
+          amount: formatPaiseToRupees(earnings.codCollectedPaise),
+          icon: 'dollar-sign',
+          color: '#d49a2a',
+        },
+        {
+          title: 'Wallet balance',
+          subtitle: wallet?.lowBalance ? 'Low balance warning' : 'Available rider wallet',
+          amount: formatPaiseToRupees(wallet?.balancePaise ?? 0),
+          icon: 'credit-card',
+          color: '#4A90E2',
+        },
+      ]
+    : EARNING_BREAKDOWN;
+
   const headerAnim = useRef(new Animated.Value(0)).current;
   const balanceAnim = useRef(new Animated.Value(0)).current;
   const chartAnim = useRef(new Animated.Value(0)).current;
   const breakdownAnims = useRef(
-    EARNING_BREAKDOWN.map(() => new Animated.Value(0)),
+    Array.from({ length: 5 }, () => new Animated.Value(0)),
   ).current;
   const barAnims = useRef(
-    WEEKLY_EARNINGS.map(() => new Animated.Value(0)),
+    Array.from({ length: 7 }, () => new Animated.Value(0)),
   ).current;
+  const heroFloat = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    const floatLoop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(heroFloat, {
+          toValue: 1,
+          duration: 1400,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+        Animated.timing(heroFloat, {
+          toValue: 0,
+          duration: 1400,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    floatLoop.start();
+    return () => floatLoop.stop();
+  }, [heroFloat]);
+
+  useEffect(() => {
+    barAnims.forEach((anim) => anim.setValue(0));
+    const bars = barAnims.map((anim, index) =>
+      Animated.spring(anim, {
+        toValue: 1,
+        delay: index * 55,
+        friction: 7,
+        tension: 50,
+        useNativeDriver: true,
+      }),
+    );
+    Animated.stagger(35, bars).start();
+    return () => bars.forEach((a) => a.stop());
+  }, [barAnims, selectedPeriod, earnings?.payoutPaise]);
 
   useEffect(() => {
     const entrance = Animated.stagger(110, [
@@ -140,22 +250,46 @@ const EarningsScreen = ({ navigation }: { navigation: any }) => {
           <View style={styles.balanceDecorSmall} />
           <View style={styles.balanceTop}>
             <View>
-              <LocalizedText style={styles.balanceCaption}>TOTAL EARNED THIS WEEK</LocalizedText>
-              <LocalizedText style={styles.balanceAmount}>₹168.50</LocalizedText>
+              <LocalizedText style={styles.balanceCaption}>
+                {selectedPeriod === '7d'
+                  ? 'TOTAL EARNED THIS WEEK'
+                  : selectedPeriod === '14d'
+                    ? 'TOTAL EARNED (14 DAYS)'
+                    : 'TOTAL EARNED (30 DAYS)'}
+              </LocalizedText>
+              <LocalizedText style={styles.balanceAmount}>
+                {earnings ? formatPaiseToRupees(earnings.payoutPaise) : '₹0'}
+              </LocalizedText>
             </View>
-            <View style={styles.balanceIcon}>
+            <Animated.View
+              style={[
+                styles.balanceIcon,
+                {
+                  transform: [
+                    {
+                      translateY: heroFloat.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [0, -4],
+                      }),
+                    },
+                  ],
+                },
+              ]}
+            >
               <Icon name="trending-up" size={21} color="#ffffff" />
-            </View>
+            </Animated.View>
           </View>
           <View style={styles.balanceDivider} />
           <View style={styles.balanceBottom}>
             <View style={styles.balanceMetric}>
               <Icon name="package" size={14} color="rgba(255,255,255,0.8)" />
-              <LocalizedText style={styles.balanceMetricText}>12 deliveries</LocalizedText>
+              <LocalizedText style={styles.balanceMetricText}>
+                {earnings ? `${earnings.deliveries} deliveries` : '0 deliveries'}
+              </LocalizedText>
             </View>
             <View style={styles.growthPill}>
-              <Icon name="arrow-up-right" size={12} color="#ffffff" />
-              <LocalizedText style={styles.growthText}>12% this week</LocalizedText>
+              <Icon name="calendar" size={12} color="#ffffff" />
+              <LocalizedText style={styles.growthText}>{activePeriod.label}</LocalizedText>
             </View>
           </View>
         </Animated.View>
@@ -176,45 +310,58 @@ const EarningsScreen = ({ navigation }: { navigation: any }) => {
         >
           <View style={styles.sectionHeader}>
             <View>
-              <LocalizedText style={styles.sectionTitle}>Weekly overview</LocalizedText>
-              <LocalizedText style={styles.sectionSubtitle}>Your earnings over the last 7 days</LocalizedText>
+              <LocalizedText style={styles.sectionTitle}>{activePeriod.headerTitle}</LocalizedText>
+              <LocalizedText style={styles.sectionSubtitle}>{activePeriod.subtitle}</LocalizedText>
             </View>
-            <View style={styles.chartPeriod}>
-              <LocalizedText style={styles.chartPeriodText}>This week</LocalizedText>
+            <TouchableOpacity
+              accessibilityRole="button"
+              activeOpacity={0.8}
+              onPress={() => setShowPeriodMenu(true)}
+              style={styles.chartPeriod}
+            >
+              <LocalizedText style={styles.chartPeriodText}>{activePeriod.label}</LocalizedText>
               <Icon name="chevron-down" size={13} color="#657168" />
-            </View>
+            </TouchableOpacity>
           </View>
           <View style={styles.chart}>
-            {WEEKLY_EARNINGS.map((item, index) => {
-              const barHeight = 42 + item.amount;
-              const barAnim = barAnims[index];
-              return (
-                <View key={`${item.day}-${index}`} style={styles.chartColumn}>
-                  <View style={styles.barArea}>
-                    <LocalizedText style={styles.barValue}>{item.label}</LocalizedText>
-                    <Animated.View
-                      style={[
-                        styles.chartBar,
-                        {
-                          height: barHeight,
-                          opacity: barAnim,
-                          transform: [{
-                            scaleY: barAnim.interpolate({
-                              inputRange: [0, 1],
-                              outputRange: [0.03, 1],
-                            }),
-                          }],
-                        },
-                        index === 5 && styles.chartBarHighlight,
-                      ]}
-                    />
+            {weeklyBars.length === 0 ? (
+              <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 24 }}>
+                <LocalizedText style={{ color: '#8a948c', fontSize: 13 }}>
+                  No earnings recorded for this period
+                </LocalizedText>
+              </View>
+            ) : (
+              weeklyBars.map((item, index) => {
+                const barHeight = 42 + item.amount;
+                const barAnim = barAnims[index] || barAnims[0];
+                return (
+                  <View key={`${item.day}-${index}`} style={styles.chartColumn}>
+                    <View style={styles.barArea}>
+                      <LocalizedText style={styles.barValue}>{item.label}</LocalizedText>
+                      <Animated.View
+                        style={[
+                          styles.chartBar,
+                          {
+                            height: barHeight,
+                            opacity: barAnim,
+                            transform: [{
+                              scaleY: barAnim.interpolate({
+                                inputRange: [0, 1],
+                                outputRange: [0.03, 1],
+                              }),
+                            }],
+                          },
+                          index === weeklyBars.length - 1 && styles.chartBarHighlight,
+                        ]}
+                      />
+                    </View>
+                    <LocalizedText style={[styles.chartDay, index === weeklyBars.length - 1 && styles.chartDayHighlight]}>
+                      {item.day}
+                    </LocalizedText>
                   </View>
-                  <LocalizedText style={[styles.chartDay, index === 5 && styles.chartDayHighlight]}>
-                    {item.day}
-                  </LocalizedText>
-                </View>
-              );
-            })}
+                );
+              })
+            )}
           </View>
           <View style={styles.chartLegend}>
             <View style={styles.legendDot} />
@@ -227,10 +374,14 @@ const EarningsScreen = ({ navigation }: { navigation: any }) => {
             <Icon name="credit-card" size={19} color="#4A90E2" />
           </View>
           <View style={styles.payoutCopy}>
-            <LocalizedText style={styles.payoutTitle}>Next payout</LocalizedText>
-            <LocalizedText style={styles.payoutSubtitle}>Friday · Bank account •••• 4821</LocalizedText>
+            <LocalizedText style={styles.payoutTitle}>Rider wallet</LocalizedText>
+            <LocalizedText style={styles.payoutSubtitle}>
+              {wallet?.lowBalance ? 'Low balance · Top up required' : 'Available balance'}
+            </LocalizedText>
           </View>
-          <LocalizedText style={styles.payoutAmount}>₹126.00</LocalizedText>
+          <LocalizedText style={styles.payoutAmount}>
+            {wallet ? formatPaiseToRupees(wallet.balancePaise) : '₹0'}
+          </LocalizedText>
         </View>
 
         <View style={styles.breakdownHeader}>
@@ -238,11 +389,13 @@ const EarningsScreen = ({ navigation }: { navigation: any }) => {
             <LocalizedText style={styles.sectionTitle}>Earnings breakdown</LocalizedText>
             <LocalizedText style={styles.sectionSubtitle}>Where your money comes from</LocalizedText>
           </View>
-          <LocalizedText style={styles.breakdownTotal}>₹42.50 today</LocalizedText>
+          <LocalizedText style={styles.breakdownTotal}>
+            {earnings ? `${formatPaiseToRupees(earnings.payoutPaise)} total` : '₹0'}
+          </LocalizedText>
         </View>
 
-        {EARNING_BREAKDOWN.map((item, index) => {
-          const anim = breakdownAnims[index];
+        {breakdownItems.map((item, index) => {
+          const anim = breakdownAnims[index] || breakdownAnims[0];
           return (
             <Animated.View
               key={item.title}
@@ -281,6 +434,52 @@ const EarningsScreen = ({ navigation }: { navigation: any }) => {
           <Icon name="arrow-right" size={15} color="#258B3E" />
         </TouchableOpacity>
       </ScrollView>
+
+      <Modal
+        transparent
+        visible={showPeriodMenu}
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => setShowPeriodMenu(false)}
+      >
+        <TouchableWithoutFeedback onPress={() => setShowPeriodMenu(false)}>
+          <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.35)', justifyContent: 'center', padding: 24 }}>
+            <TouchableWithoutFeedback>
+              <View style={{ backgroundColor: '#ffffff', borderRadius: 20, padding: 16 }}>
+                <LocalizedText style={{ fontSize: 16, fontWeight: '700', color: '#1a1a1a', marginBottom: 10 }}>
+                  Select period
+                </LocalizedText>
+                {PERIOD_OPTIONS.map((option) => {
+                  const selected = option.id === selectedPeriod;
+                  return (
+                    <TouchableOpacity
+                      key={option.id}
+                      onPress={() => {
+                        setSelectedPeriod(option.id);
+                        setShowPeriodMenu(false);
+                      }}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        paddingVertical: 12,
+                        paddingHorizontal: 10,
+                        borderRadius: 12,
+                        backgroundColor: selected ? '#eef8f0' : 'transparent',
+                      }}
+                    >
+                      <LocalizedText style={{ fontSize: 14, fontWeight: selected ? '700' : '500', color: selected ? '#258B3E' : '#1a1a1a' }}>
+                        {option.label}
+                      </LocalizedText>
+                      {selected && <Icon name="check" size={16} color="#258B3E" />}
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </TouchableWithoutFeedback>
+          </View>
+        </TouchableWithoutFeedback>
+      </Modal>
     </SafeAreaView>
   );
 };

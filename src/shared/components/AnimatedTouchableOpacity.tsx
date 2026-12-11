@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useRef } from 'react';
 import {
   Animated,
+  Easing,
   GestureResponderEvent,
   StyleSheet,
   TouchableOpacity,
@@ -18,10 +19,10 @@ const AnimatedTouchableOpacity = (props: TouchableOpacityProps) => {
 
   const handlePressIn = useCallback((event: GestureResponderEvent) => {
     onPressIn?.(event);
-    Animated.spring(scale, {
-      toValue: 0.96,
-      friction: 5,
-      tension: 180,
+    Animated.timing(scale, {
+      toValue: 0.97,
+      duration: 90,
+      easing: Easing.out(Easing.quad),
       useNativeDriver: true,
     }).start();
   }, [onPressIn, scale]);
@@ -30,8 +31,9 @@ const AnimatedTouchableOpacity = (props: TouchableOpacityProps) => {
     onPressOut?.(event);
     Animated.spring(scale, {
       toValue: 1,
-      friction: 5,
-      tension: 180,
+      damping: 18,
+      stiffness: 280,
+      mass: 0.65,
       useNativeDriver: true,
     }).start();
   }, [onPressOut, scale]);

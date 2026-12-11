@@ -1,38 +1,55 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import { Animated, Easing, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useAuth } from '../../auth/context/AuthContext';
+import { formatPaiseToRupees } from '../../home/services/homeApi';
+import { deliveryApi, WalletSummary } from '../services/deliveryApi';
 
-const PAYOUTS = [
-  {
-    id: 'PO-1084',
-    date: 'Friday, Oct 18',
-    amount: '₹126.00',
-    status: 'Processing',
-    method: 'Bank account •••• 4821',
-  },
-  {
-    id: 'PO-1076',
-    date: 'Friday, Oct 11',
-    amount: '₹184.25',
-    status: 'Paid',
-    method: 'Bank account •••• 4821',
-  },
-  {
-    id: 'PO-1068',
-    date: 'Friday, Oct 4',
-    amount: '₹152.75',
-    status: 'Paid',
-    method: 'Bank account •••• 4821',
-  },
-];
+const PAYOUTS: {
+  id: string;
+  date: string;
+  amount: string;
+  status: string;
+  method: string;
+}[] = [];
 
 const PayoutHistoryScreen = ({ navigation }: { navigation: any }) => {
+  const { isAuthenticated, user } = useAuth();
+  const isDelivery = isAuthenticated && user?.role === 'delivery';
+  const [wallet, setWallet] = useState<WalletSummary | null>(null);
+  const [payouts, setPayouts] = useState(PAYOUTS);
+
+  useEffect(() => {
+    if (!isDelivery) return;
+    let active = true;
+    Promise.allSettled([
+      deliveryApi.getWalletSummary(),
+      deliveryApi.getWalletTransactions(1, 20),
+    ]).then(([walletRes, txRes]) => {
+      if (!active) return;
+      if (walletRes.status === 'fulfilled') setWallet(walletRes.value);
+      if (txRes.status === 'fulfilled') {
+        const mapped = (txRes.value.data || []).map((tx) => ({
+          id: tx.id.slice(-6).toUpperCase(),
+          date: new Date(tx.createdAt).toLocaleDateString(),
+          amount: formatPaiseToRupees(Math.abs(tx.amountPaise)),
+          status: tx.amountPaise >= 0 ? 'Paid' : 'Debit',
+          method: tx.note || tx.type || 'Transaction',
+        }));
+        setPayouts(mapped);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [isDelivery]);
+
   const headerAnim = useRef(new Animated.Value(0)).current;
   const balanceAnim = useRef(new Animated.Value(0)).current;
-  const payoutAnims = useRef(PAYOUTS.map(() => new Animated.Value(0))).current;
+  const payoutAnims = useRef(Array.from({ length: 20 }, () => new Animated.Value(0))).current;
   const processingPulse = useRef(new Animated.Value(1)).current;
 
   useEffect(() => {
@@ -136,8 +153,10 @@ const PayoutHistoryScreen = ({ navigation }: { navigation: any }) => {
           <View style={styles.overviewIcon}>
             <Icon name="credit-card" size={19} color="#258B3E" />
           </View>
-          <LocalizedText style={styles.overviewLabel}>NEXT PAYOUT</LocalizedText>
-          <LocalizedText style={styles.overviewAmount}>₹126.00</LocalizedText>
+          <LocalizedText style={styles.overviewLabel}>WALLET BALANCE</LocalizedText>
+          <LocalizedText style={styles.overviewAmount}>
+            {wallet ? formatPaiseToRupees(wallet.balancePaise) : '₹0'}
+          </LocalizedText>
           <View style={styles.processingBadge}>
             <Animated.View
               style={[
@@ -145,7 +164,9 @@ const PayoutHistoryScreen = ({ navigation }: { navigation: any }) => {
                 { transform: [{ scale: processingPulse }] },
               ]}
             />
-            <LocalizedText style={styles.processingText}>Processing · Friday, Oct 18</LocalizedText>
+            <LocalizedText style={styles.processingText}>
+              {wallet?.lowBalance ? 'Low balance · Top up required' : 'Wallet active'}
+            </LocalizedText>
           </View>
           <View style={styles.overviewDivider} />
           <View style={styles.bankRow}>
@@ -153,8 +174,12 @@ const PayoutHistoryScreen = ({ navigation }: { navigation: any }) => {
               <Icon name="briefcase" size={16} color="#5078ad" />
             </View>
             <View style={styles.bankCopy}>
-              <LocalizedText style={styles.bankName}>Primary bank account</LocalizedText>
-              <LocalizedText style={styles.bankNumber}>Checking account •••• 4821</LocalizedText>
+              <LocalizedText style={styles.bankName}>
+                {`Lifetime earned: ${wallet ? formatPaiseToRupees(wallet.lifetimeEarnedPaise ?? 0) : '₹0'}`}
+              </LocalizedText>
+              <LocalizedText style={styles.bankNumber}>
+                {`Platform fees spent: ${wallet ? formatPaiseToRupees(wallet.lifetimeSpentPaise ?? 0) : '₹0'}`}
+              </LocalizedText>
             </View>
             <Icon name="check-circle" size={17} color="#258B3E" />
           </View>
@@ -167,12 +192,17 @@ const PayoutHistoryScreen = ({ navigation }: { navigation: any }) => {
           </View>
           <View style={styles.paidTotalBadge}>
             <Icon name="check" size={11} color="#258B3E" />
-            <LocalizedText style={styles.paidTotalText}>3 PAYOUTS</LocalizedText>
+            <LocalizedText style={styles.paidTotalText}>{payouts.length} ENTRIES</LocalizedText>
           </View>
         </View>
 
-        {PAYOUTS.map((payout, index) => {
-          const anim = payoutAnims[index];
+        {payouts.length === 0 ? (
+          <View style={styles.payoutRow}>
+            <LocalizedText style={styles.bankNumber}>No wallet transactions yet.</LocalizedText>
+          </View>
+        ) : (
+          payouts.map((payout, index) => {
+          const anim = payoutAnims[index] || payoutAnims[0];
           const processing = payout.status === 'Processing';
           return (
             <Animated.View
@@ -219,7 +249,8 @@ const PayoutHistoryScreen = ({ navigation }: { navigation: any }) => {
               </View>
             </Animated.View>
           );
-        })}
+        })
+        )}
 
       </ScrollView>
     </SafeAreaView>

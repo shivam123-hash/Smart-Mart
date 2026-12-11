@@ -1,21 +1,122 @@
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import { View, StyleSheet, ScrollView, StatusBar, Animated, Easing } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useAuth } from '../../auth/context/AuthContext';
+import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
+import { ApiError } from '../../../shared/api/apiClient';
+import { ordersApi, formatOrderStatusLabel, TrackView } from '../services/ordersApi';
 
-const TIMELINE = [
-  { title: 'Order Placed', time: '2:30 PM', done: true, icon: 'check-circle' },
-  { title: 'Order Confirmed', time: '2:35 PM', done: true, icon: 'check-circle' },
-  { title: 'Preparing', time: '2:50 PM', done: true, icon: 'package' },
-  { title: 'Out for Delivery', time: '3:20 PM', done: true, current: true, icon: 'truck' },
-  { title: 'Delivered', time: 'Expected 4:00 PM', done: false, icon: 'home' },
+interface TimelineStep {
+  title: string;
+  time: string;
+  done: boolean;
+  current?: boolean;
+  icon: string;
+}
+
+const TIMELINE: TimelineStep[] = [
+  { title: 'Order Placed', time: 'Pending', done: false, icon: 'check-circle' },
+  { title: 'Order Confirmed', time: 'Pending', done: false, icon: 'check-circle' },
+  { title: 'Preparing', time: 'Pending', done: false, icon: 'package' },
+  { title: 'Out for Delivery', time: 'Pending', done: false, icon: 'truck' },
+  { title: 'Delivered', time: 'Pending', done: false, icon: 'home' },
 ];
+
+const STAGE_ORDER: { title: string; statuses: string[]; icon: string }[] = [
+  { title: 'Order Placed', statuses: ['placed', 'pending'], icon: 'check-circle' },
+  { title: 'Order Confirmed', statuses: ['accepted', 'confirmed'], icon: 'check-circle' },
+  { title: 'Preparing', statuses: ['packing', 'preparing', 'ready_for_pickup'], icon: 'package' },
+  { title: 'Out for Delivery', statuses: ['assigned', 'picked_up', 'out_for_delivery'], icon: 'truck' },
+  { title: 'Delivered', statuses: ['delivered'], icon: 'home' },
+];
+
+function formatStepTime(iso?: string): string {
+  if (!iso) return 'Pending';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function buildTimelineFromTrack(track: TrackView | null): TimelineStep[] {
+  if (!track) return TIMELINE;
+  const rawStatus = (track.status || '').toLowerCase();
+  const history = track.statusHistory || [];
+
+  if (rawStatus === 'cancelled' || rawStatus === 'rejected') {
+    const cancelMatch = history.find((h) => ['cancelled', 'rejected'].includes((h.to || '').toLowerCase()));
+    return [
+      {
+        title: rawStatus === 'rejected' ? 'Order Rejected' : 'Order Cancelled',
+        time: cancelMatch ? formatStepTime(cancelMatch.at) : 'Closed',
+        done: true,
+        current: false,
+        icon: 'x-circle',
+      },
+    ];
+  }
+
+  let activeIdx = STAGE_ORDER.findIndex((s) => s.statuses.includes(rawStatus));
+  if (activeIdx < 0) {
+    activeIdx = 0;
+  }
+
+  return STAGE_ORDER.map((stage, idx) => {
+    const match = history.find((h) => stage.statuses.includes((h.to || '').toLowerCase()));
+    const isDone = idx <= activeIdx;
+    const isCurrent = idx === activeIdx && rawStatus !== 'delivered';
+    return {
+      title: stage.title,
+      time: match ? formatStepTime(match.at) : isDone ? 'Completed' : 'Pending',
+      done: isDone,
+      current: isCurrent,
+      icon: stage.icon,
+    };
+  });
+}
 
 const TrackOrderScreen = ({ route, navigation }: any) => {
   const insets = useSafeAreaInsets();
-  const order = route?.params?.order || { id: 'ORD-78395' };
+  const { isAuthenticated, user } = useAuth();
+  const { showToast } = useFeedback();
+  const isCustomer = isAuthenticated && user?.role === 'customer';
+  const order = route?.params?.order || { id: '' };
+  const targetOrderId: string | undefined = order?.orderId || route?.params?.orderId;
+
+  const [trackData, setTrackData] = useState<TrackView | null>(null);
+
+  const loadTracking = useCallback(async () => {
+    if (!isCustomer || !targetOrderId) {
+      return;
+    }
+    try {
+      const data = await ordersApi.trackOrder(targetOrderId);
+      setTrackData(data);
+    } catch (error) {
+      const msg = error instanceof ApiError ? error.message : 'Unable to load tracking updates';
+      showToast(msg, 'error');
+    }
+  }, [isCustomer, targetOrderId, showToast]);
+
+  useEffect(() => {
+    loadTracking();
+  }, [loadTracking]);
+
+  const timeline = useMemo(() => buildTimelineFromTrack(trackData), [trackData]);
+  const statusInfo = useMemo(
+    () => formatOrderStatusLabel(trackData?.status || order?.rawStatus || order?.status || 'out_for_delivery'),
+    [trackData?.status, order?.rawStatus, order?.status],
+  );
+  const rawTrackStatus = (trackData?.status || order?.rawStatus || order?.status || '').toLowerCase();
+  const etaText =
+    rawTrackStatus === 'delivered'
+      ? 'Delivered'
+      : rawTrackStatus === 'cancelled' || rawTrackStatus === 'rejected'
+        ? 'Order closed'
+        : trackData?.eta?.text ||
+          (trackData?.eta?.minutes ? `Arriving in ${trackData.eta.minutes} mins` : 'Tracking live');
 
   // Animations
   const headerAnim = useRef(new Animated.Value(0)).current;
@@ -24,6 +125,28 @@ const TrackOrderScreen = ({ route, navigation }: any) => {
   const deliveryAnim = useRef(new Animated.Value(0)).current;
   const stepAnims = useRef(TIMELINE.map(() => new Animated.Value(0))).current;
   const pulseAnim = useRef(new Animated.Value(1)).current;
+  const truckDrive = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    const driveLoop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(truckDrive, {
+          toValue: 1,
+          duration: 900,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+        Animated.timing(truckDrive, {
+          toValue: 0,
+          duration: 900,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    driveLoop.start();
+    return () => driveLoop.stop();
+  }, [truckDrive]);
 
   useEffect(() => {
     // Entrance sequence
@@ -87,7 +210,7 @@ const TrackOrderScreen = ({ route, navigation }: any) => {
     pulse.start();
 
     return () => pulse.stop();
-  }, []);
+  }, [deliveryAnim, etaAnim, headerAnim, pulseAnim, sectionAnim, stepAnims]);
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
@@ -151,15 +274,40 @@ const TrackOrderScreen = ({ route, navigation }: any) => {
             },
           ]}
         >
-          <View style={styles.etaIconWrapper}>
+          <Animated.View
+            style={[
+              styles.etaIconWrapper,
+              {
+                transform: [
+                  {
+                    translateX: truckDrive.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [-3, 3],
+                    }),
+                  },
+                  {
+                    translateY: truckDrive.interpolate({
+                      inputRange: [0, 0.5, 1],
+                      outputRange: [0, -2, 0],
+                    }),
+                  },
+                ],
+              },
+            ]}
+          >
             <Icon name="truck" size={28} color="#258B3E" />
-          </View>
-          <LocalizedText style={styles.orderId}>{order.id}</LocalizedText>
-          <LocalizedText style={styles.etaText}>Arriving in 25-30 mins</LocalizedText>
+          </Animated.View>
+          <LocalizedText style={styles.orderId}>{trackData?.orderNo || order.id}</LocalizedText>
+          <LocalizedText style={styles.etaText}>{etaText}</LocalizedText>
           <View style={styles.etaBadge}>
-            <View style={styles.liveDot} />
-            <LocalizedText style={styles.etaBadgeText}>On the way</LocalizedText>
+            <Animated.View style={[styles.liveDot, { transform: [{ scale: pulseAnim }] }]} />
+            <LocalizedText style={styles.etaBadgeText}>{statusInfo.label}</LocalizedText>
           </View>
+          {trackData?.rider?.name ? (
+            <LocalizedText style={{ marginTop: 8, fontSize: 12, color: '#6b7280' }}>
+              Rider: {trackData.rider.name}{trackData.rider.phone ? ` (${trackData.rider.phone})` : ''}
+            </LocalizedText>
+          ) : null}
         </Animated.View>
 
         {/* Section Title */}
@@ -184,9 +332,9 @@ const TrackOrderScreen = ({ route, navigation }: any) => {
 
         {/* Timeline */}
         <View style={styles.timelineContainer}>
-          {TIMELINE.map((step, index) => {
+          {timeline.map((step, index) => {
             const anim = stepAnims[index];
-            const isLast = index === TIMELINE.length - 1;
+            const isLast = index === timeline.length - 1;
 
             return (
               <Animated.View
@@ -293,7 +441,12 @@ const TrackOrderScreen = ({ route, navigation }: any) => {
           <View style={styles.deliveryInfo}>
             <LocalizedText style={styles.deliveryLabel}>Delivery Address</LocalizedText>
             <LocalizedText style={styles.deliveryText}>
-              6391 Elgin St. Celina, Delaware 10299
+              {order.address
+                || (trackData?.drop
+                  ? [trackData.drop.line1, trackData.drop.city, trackData.drop.pincode]
+                      .filter(Boolean)
+                      .join(', ')
+                  : 'Address not available')}
             </LocalizedText>
           </View>
         </Animated.View>
@@ -301,7 +454,6 @@ const TrackOrderScreen = ({ route, navigation }: any) => {
         {/* Help Card */}
         <Animated.View
           style={[
-            styles.helpCard,
             {
               opacity: deliveryAnim,
               transform: [
@@ -315,12 +467,20 @@ const TrackOrderScreen = ({ route, navigation }: any) => {
             },
           ]}
         >
-          <Icon name="headphones" size={20} color="#258B3E" style={{ marginRight: 12 }} />
-          <View style={{ flex: 1 }}>
-            <LocalizedText style={styles.helpTitle}>Need Help?</LocalizedText>
-            <LocalizedText style={styles.helpSubtitle}>Contact support regarding this order</LocalizedText>
-          </View>
-          <Icon name="chevron-right" size={20} color="#c0c0c0" />
+          <TouchableOpacity
+            style={styles.helpCard}
+            activeOpacity={0.85}
+            onPress={() =>
+              navigation.navigate('LiveChatScreen', { orderId: targetOrderId || order.id })
+            }
+          >
+            <Icon name="headphones" size={20} color="#258B3E" style={{ marginRight: 12 }} />
+            <View style={{ flex: 1 }}>
+              <LocalizedText style={styles.helpTitle}>Need Help?</LocalizedText>
+              <LocalizedText style={styles.helpSubtitle}>Contact support regarding this order</LocalizedText>
+            </View>
+            <Icon name="chevron-right" size={20} color="#c0c0c0" />
+          </TouchableOpacity>
         </Animated.View>
       </ScrollView>
     </View>

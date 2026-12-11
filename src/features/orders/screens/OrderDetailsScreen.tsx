@@ -1,6 +1,6 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { View, StyleSheet, ScrollView, StatusBar, Animated, Easing, Image } from 'react-native';
+import { View, StyleSheet, ScrollView, StatusBar, Animated, Easing, Image, Alert } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -8,6 +8,16 @@ import { ProductDetailPressable } from '../../../shared/components/sharedTransit
 import RateOrderSheet from '../components/RateOrderSheet';
 import ReorderSheet from '../components/ReorderSheet';
 import { useCart } from '../../cart/context/CartContext';
+import { useAuth } from '../../auth/context/AuthContext';
+import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
+import { ApiError } from '../../../shared/api/apiClient';
+import { formatPaiseToRupees } from '../../home/services/homeApi';
+import {
+    ordersApi,
+    formatOrderStatusLabel,
+    resolveOrderItemImage,
+    OrderDetail,
+} from '../services/ordersApi';
 
 interface OrderItem {
     id: string;
@@ -16,6 +26,7 @@ interface OrderItem {
     qty: number;
     price: string; // unit price, e.g. '₹12'
     image: string;
+    store?: { id: string; storeName: string; slug: string };
 }
 
 const STATUS_COLORS: Record<string, string> = {
@@ -27,41 +38,16 @@ const STATUS_COLORS: Record<string, string> = {
 
 // Fallback data for when the screen is opened without route params.
 // Replace with data from your API / navigation params.
-const DEFAULT_ITEMS: OrderItem[] = [
-    {
-        id: '1',
-        name: 'Surf Excel Easy Wash Detergent Powder',
-        size: '1 kg',
-        qty: 1,
-        price: '₹12',
-        image: 'https://cdn-icons-png.flaticon.com/512/2553/2553691.png',
-    },
-    {
-        id: '2',
-        name: 'Fortune Arhar Dal (Toor Dal)',
-        size: '1 kg',
-        qty: 2,
-        price: '₹10',
-        image: 'https://cdn-icons-png.flaticon.com/512/2553/2553609.png',
-    },
-    {
-        id: '3',
-        name: 'Fresh Apples (Fuji)',
-        size: '1 kg',
-        qty: 1,
-        price: '₹4',
-        image: 'https://cdn-icons-png.flaticon.com/512/3194/3194591.png',
-    },
-];
+const DEFAULT_ITEMS: OrderItem[] = [];
 
 const DEFAULT_ORDER = {
-    id: 'ORD-78421',
-    date: '12 Oct 2026, 2:30 PM',
-    status: 'Delivered',
-    deliveryFee: 2.5,
-    tax: 1.8,
-    addressType: 'Home',
-    address: '6391 Elgin St. Celina, Delaware 10299',
+    id: '',
+    date: '',
+    status: 'Processing',
+    deliveryFee: 0,
+    tax: 0,
+    addressType: 'Delivery Address',
+    address: 'Not available',
 };
 
 const toNumber = (price: string) => parseFloat(String(price).replace(/[^0-9.]/g, '')) || 0;
@@ -70,21 +56,108 @@ const money = (n: number) => `₹${n.toFixed(2)}`;
 const OrderDetailsScreen = ({ route, navigation }: any) => {
     const insets = useSafeAreaInsets();
     const { addProducts } = useCart();
-    const order = { ...DEFAULT_ORDER, ...(route?.params?.order || {}) };
-    const items: OrderItem[] = order.items?.length ? order.items : DEFAULT_ITEMS;
+    const { isAuthenticated, user } = useAuth();
+    const { showToast } = useFeedback();
+    const isCustomer = isAuthenticated && user?.role === 'customer';
+    const routeOrder = useMemo(() => route?.params?.order || {}, [route?.params?.order]);
+    const targetOrderId: string | undefined = routeOrder?.orderId || route?.params?.orderId;
+
+    const [detail, setDetail] = useState<OrderDetail | null>(null);
+    const [cancelling, setCancelling] = useState(false);
+    const [reorderItems, setReorderItems] = useState<OrderItem[] | null>(null);
+
+    const loadDetail = useCallback(async () => {
+        if (!isCustomer || !targetOrderId) {
+            return;
+        }
+        try {
+            const data = await ordersApi.getOrderDetail(targetOrderId);
+            setDetail(data);
+        } catch (error) {
+            const msg = error instanceof ApiError ? error.message : 'Unable to load order details';
+            showToast(msg, 'error');
+        }
+    }, [isCustomer, targetOrderId, showToast]);
+
+    useEffect(() => {
+        loadDetail();
+    }, [loadDetail]);
+
+    const order = useMemo(() => {
+        if (!detail) {
+            return { ...DEFAULT_ORDER, ...routeOrder };
+        }
+        const statusInfo = formatOrderStatusLabel(detail.status);
+        const placedDate = new Date(detail.placedAt);
+        const formattedAddress = [
+            detail.address?.line1,
+            detail.address?.line2,
+            detail.address?.city,
+            detail.address?.pincode,
+        ]
+            .filter(Boolean)
+            .join(', ');
+
+        return {
+            ...DEFAULT_ORDER,
+            ...routeOrder,
+            id: detail.orderNo || detail.id,
+            orderId: detail.id,
+            date: Number.isNaN(placedDate.getTime()) ? detail.placedAt : placedDate.toLocaleString(),
+            status: statusInfo.label,
+            statusColor: statusInfo.color,
+            deliveryFee: (detail.pricing?.deliveryFee ?? 0) / 100,
+            tax: (detail.pricing?.taxes ?? 0) / 100,
+            addressType: detail.address?.label || 'Delivery Address',
+            address: formattedAddress || DEFAULT_ORDER.address,
+            rating: detail.rating?.storeRating ?? 0,
+            canCancel: detail.canCancel,
+            store: detail.store ?? undefined,
+        };
+    }, [detail, routeOrder]);
+
+    const items: OrderItem[] = useMemo(() => {
+        if (detail?.items?.length) {
+            return detail.items.map((item) => ({
+                id: item.productId,
+                name: item.name,
+                size: item.unit || '1 unit',
+                qty: item.qty,
+                price: formatPaiseToRupees(item.price),
+                image: resolveOrderItemImage(item.image),
+                store: detail.store ?? undefined,
+            }));
+        }
+        return order.items?.length ? order.items : DEFAULT_ITEMS;
+    }, [detail, order.items]);
+
     const statusColor: string = order.statusColor ?? STATUS_COLORS[order.status] ?? '#258B3E';
 
     // Bill is always computed from the items, so the lines and the total can never disagree.
     const bill = useMemo(() => {
+        if (detail?.pricing) {
+            return {
+                itemTotal: detail.pricing.itemsSubtotal / 100,
+                deliveryFee: detail.pricing.deliveryFee / 100,
+                tax: detail.pricing.taxes / 100,
+                grandTotal: detail.pricing.grandTotal / 100,
+            };
+        }
         const itemTotal = items.reduce((sum, i) => sum + toNumber(i.price) * i.qty, 0);
         const deliveryFee = Number(order.deliveryFee) || 0;
         const tax = Number(order.tax) || 0;
         return { itemTotal, deliveryFee, tax, grandTotal: itemTotal + deliveryFee + tax };
-    }, [items, order.deliveryFee, order.tax]);
+    }, [detail, items, order.deliveryFee, order.tax]);
 
     const [showRate, setShowRate] = useState(false);
     const [showReorder, setShowReorder] = useState(false);
     const [rated, setRated] = useState<number>(order.rating || 0);
+
+    useEffect(() => {
+        if (detail?.rating?.storeRating) {
+            setRated(detail.rating.storeRating);
+        }
+    }, [detail?.rating?.storeRating]);
 
     // Animations
     const headerAnim = useRef(new Animated.Value(0)).current;
@@ -124,11 +197,78 @@ const OrderDetailsScreen = ({ route, navigation }: any) => {
         ],
     });
 
-    const handleSubmitRating = (stars: number, _review: string) => {
-        // TODO: send to your API
-        // await api.rateOrder(order.id, stars, review);
-        setRated(stars);
-        setShowRate(false);
+    const handleSubmitRating = async (stars: number, reviewText: string) => {
+        if (!isCustomer || !targetOrderId) {
+            setRated(stars);
+            setShowRate(false);
+            return;
+        }
+        try {
+            await ordersApi.rateOrder(targetOrderId, {
+                storeRating: stars,
+                comment: reviewText.trim() || undefined,
+            });
+            setRated(stars);
+            setShowRate(false);
+            showToast('Thanks for rating your order!', 'success');
+        } catch (error) {
+            const msg = error instanceof ApiError ? error.message : 'Could not submit rating';
+            showToast(msg, 'error');
+        }
+    };
+
+    const handleOpenReorder = async () => {
+        if (!isCustomer || !targetOrderId) {
+            setReorderItems(items);
+            setShowReorder(true);
+            return;
+        }
+        try {
+            const preview = await ordersApi.getReorderPreview(targetOrderId);
+            const mappedLines: OrderItem[] = (preview.lines || []).map((line) => ({
+                id: line.productId,
+                name: line.name,
+                size: line.unit || '1 unit',
+                qty: line.available ? Math.max(0, line.addableQty) : 0,
+                price: formatPaiseToRupees(line.product?.price ?? 0),
+                image: resolveOrderItemImage(line.image || line.product?.images?.[0]),
+                store: preview.store ?? undefined,
+            }));
+            setReorderItems(mappedLines.length > 0 ? mappedLines : items);
+        } catch {
+            setReorderItems(items);
+        }
+        setShowReorder(true);
+    };
+
+    const handleCancelOrder = () => {
+        if (!targetOrderId || cancelling) {
+            return;
+        }
+        Alert.alert(
+            'Cancel Order',
+            `Are you sure you want to cancel order ${order.id}?`,
+            [
+                { text: 'Keep Order', style: 'cancel' },
+                {
+                    text: 'Cancel Order',
+                    style: 'destructive',
+                    onPress: async () => {
+                        setCancelling(true);
+                        try {
+                            const updated = await ordersApi.cancelOrder(targetOrderId, 'Cancelled by customer');
+                            setDetail(updated);
+                            showToast('Order cancelled successfully', 'success');
+                        } catch (error) {
+                            const msg = error instanceof ApiError ? error.message : 'Could not cancel order';
+                            showToast(msg, 'error');
+                        } finally {
+                            setCancelling(false);
+                        }
+                    },
+                },
+            ],
+        );
     };
 
     const handleReorderConfirm = (selected: OrderItem[]) => {
@@ -139,6 +279,7 @@ const OrderDetailsScreen = ({ route, navigation }: any) => {
                 size: item.size,
                 price: item.price,
                 image: item.image,
+                store: item.store ?? order.store ?? undefined,
             })),
         ));
         navigation.navigate('MainNavigation', { screen: 'Cart' });
@@ -300,7 +441,7 @@ const OrderDetailsScreen = ({ route, navigation }: any) => {
                             <TouchableOpacity
                                 style={styles.primaryBtn}
                                 activeOpacity={0.85}
-                                onPress={() => setShowReorder(true)}
+                                onPress={handleOpenReorder}
                             >
                                 <LocalizedText style={styles.primaryBtnText}>Reorder</LocalizedText>
                             </TouchableOpacity>
@@ -308,14 +449,28 @@ const OrderDetailsScreen = ({ route, navigation }: any) => {
                     )}
 
                     {isActive && (
-                        <TouchableOpacity
-                            style={styles.primaryBtnFull}
-                            activeOpacity={0.85}
-                            onPress={() => navigation.navigate('TrackOrderScreen', { order })}
-                        >
-                            <Icon name="truck" size={18} color="#ffffff" style={{ marginRight: 8 }} />
-                            <LocalizedText style={styles.primaryBtnText}>Track Order</LocalizedText>
-                        </TouchableOpacity>
+                        <>
+                            <TouchableOpacity
+                                style={styles.primaryBtnFull}
+                                activeOpacity={0.85}
+                                onPress={() => navigation.navigate('TrackOrderScreen', { order })}
+                            >
+                                <Icon name="truck" size={18} color="#ffffff" style={{ marginRight: 8 }} />
+                                <LocalizedText style={styles.primaryBtnText}>Track Order</LocalizedText>
+                            </TouchableOpacity>
+                            {detail?.canCancel && (
+                                <TouchableOpacity
+                                    style={[styles.cancelBtnFull, cancelling && { opacity: 0.6 }]}
+                                    activeOpacity={0.85}
+                                    disabled={cancelling}
+                                    onPress={handleCancelOrder}
+                                >
+                                    <LocalizedText style={styles.cancelBtnText}>
+                                        {cancelling ? 'Cancelling...' : 'Cancel Order'}
+                                    </LocalizedText>
+                                </TouchableOpacity>
+                            )}
+                        </>
                     )}
 
                     {/* Help */}
@@ -344,7 +499,7 @@ const OrderDetailsScreen = ({ route, navigation }: any) => {
                 visible={showReorder}
                 onClose={() => setShowReorder(false)}
                 orderId={order.id}
-                items={items}
+                items={reorderItems ?? items}
                 onConfirm={handleReorderConfirm}
             />
         </View>
@@ -631,6 +786,21 @@ const styles = StyleSheet.create({
         fontSize: 15,
         fontFamily: 'Poppins-Bold',
         color: '#ffffff',
+    },
+    cancelBtnFull: {
+        height: 50,
+        borderRadius: 16,
+        borderWidth: 1.5,
+        borderColor: '#ff4d4f',
+        backgroundColor: '#fff5f5',
+        justifyContent: 'center',
+        alignItems: 'center',
+        marginBottom: 16,
+    },
+    cancelBtnText: {
+        fontSize: 15,
+        fontFamily: 'Poppins-SemiBold',
+        color: '#ff4d4f',
     },
 
     // Help

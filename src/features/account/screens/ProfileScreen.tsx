@@ -5,6 +5,8 @@ import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacit
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import LogoutBottomSheet from '../components/LogoutBottomSheet';
+import { useAuth } from '../../auth/context/AuthContext';
+import { useCart } from '../../cart/context/CartContext';
 
 const APP_VERSION = '1.0.0';
 
@@ -65,14 +67,14 @@ const MENU_ITEMS = [
 
 const ProfileScreen = ({ navigation }: any) => {
     const insets = useSafeAreaInsets();
+    const { user: authUser, logout } = useAuth();
 
-    // TODO: replace with real user and cart data from your store / API.
     const user = {
-        name: 'John Doe',
-        phone: '+1 202 555 0147',
-        email: 'john.doe@email.com',
+        name: authUser?.name ?? '',
+        phone: authUser?.phone ?? '',
+        email: authUser?.email ?? '',
     };
-    const cartCount = 2;
+    const { itemCount: cartCount } = useCart();
 
     const [showLogout, setShowLogout] = useState(false);
     const [loggingOut, setLoggingOut] = useState(false);
@@ -134,12 +136,12 @@ const ProfileScreen = ({ navigation }: any) => {
     const handleLogout = async () => {
         setLoggingOut(true);
         try {
-            // TODO: call your logout API, then clear tokens, cart and user state
-            // (AsyncStorage / MMKV / Redux / Zustand) and remove the push token.
+            await logout();
             setShowLogout(false);
             navigation.reset({ index: 0, routes: [{ name: 'LoginScreen' }] });
-        } catch (e) {
-            // TODO: show an error toast
+        } catch {
+            setShowLogout(false);
+            navigation.reset({ index: 0, routes: [{ name: 'LoginScreen' }] });
         } finally {
             setLoggingOut(false);
         }
@@ -189,7 +191,7 @@ const ProfileScreen = ({ navigation }: any) => {
                 showsVerticalScrollIndicator={false}
                 contentContainerStyle={[
                     styles.scrollContent,
-                    { paddingBottom: insets.bottom + 30 },
+                    { paddingBottom: insets.bottom + 96 },
                 ]}
             >
                 {/* Profile Card */}
@@ -219,13 +221,6 @@ const ProfileScreen = ({ navigation }: any) => {
                         <View style={styles.avatar}>
                             <Icon name="user" size={36} color="#258B3E" />
                         </View>
-                        <TouchableOpacity
-                            style={styles.editAvatarBtn}
-                            activeOpacity={0.8}
-                            onPress={() => navigation.navigate('EditProfileScreen')}
-                        >
-                            <Icon name="camera" size={14} color="#ffffff" />
-                        </TouchableOpacity>
                     </View>
 
                     <LocalizedText style={styles.userName}>{user.name}</LocalizedText>
@@ -244,7 +239,7 @@ const ProfileScreen = ({ navigation }: any) => {
                     <TouchableOpacity
                         accessibilityRole="button"
                         onPress={() =>
-                            navigation.getParent().reset({
+                            (navigation.getParent() ?? navigation).reset({
                                 index: 0,
                                 routes: [{ name: 'DeliveryNavigation' }],
                             })
@@ -434,19 +429,6 @@ const styles = StyleSheet.create({
         backgroundColor: 'rgba(85, 204, 112, 0.12)',
         justifyContent: 'center',
         alignItems: 'center',
-    },
-    editAvatarBtn: {
-        position: 'absolute',
-        bottom: 2,
-        right: 2,
-        width: 30,
-        height: 30,
-        borderRadius: 15,
-        backgroundColor: '#258B3E',
-        justifyContent: 'center',
-        alignItems: 'center',
-        borderWidth: 2.5,
-        borderColor: '#ffffff',
     },
     userName: {
         fontSize: 22,

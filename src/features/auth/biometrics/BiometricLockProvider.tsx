@@ -66,7 +66,7 @@ export const BiometricLockProvider = ({ children }: React.PropsWithChildren) => 
         throw new Error('Native biometric module is not installed in this app build. Rebuild and reinstall the native app.');
       }
       const result = await biometrics.simplePrompt({
-        promptMessage: 'Unlock Smart Mart',
+        promptMessage: 'Unlock SmartMartKart',
         fallbackPromptMessage: 'Use your device passcode',
         cancelButtonText: 'Cancel',
       });
@@ -145,7 +145,7 @@ export const BiometricLockProvider = ({ children }: React.PropsWithChildren) => 
 
   const setEnabled = useCallback(async (nextEnabled: boolean): Promise<boolean> => {
     if (!authenticatedRef.current) {
-      showDialog('Login required', 'Sign in to your Smart Mart account before changing the biometric lock setting.');
+      showDialog('Login required', 'Sign in to your SmartMartKart account before changing the biometric lock setting.');
       return false;
     }
 
@@ -237,12 +237,12 @@ export const BiometricLockProvider = ({ children }: React.PropsWithChildren) => 
             <Icon name="shopping-bag" size={34} color="#258B3E" />
           </View>
           <LocalizedText style={styles.title}>
-            {isReady ? 'Smart Mart is locked' : 'Checking app lock'}
+            {isReady ? 'SmartMartKart is locked' : 'Checking app lock'}
           </LocalizedText>
           <LocalizedText style={styles.subtitle}>
             {isReady
               ? 'Verify with biometrics or your device passcode to continue.'
-              : 'Please wait while Smart Mart checks your security settings.'}
+              : 'Please wait while SmartMartKart checks your security settings.'}
           </LocalizedText>
           {lockError ? (
             <LocalizedText accessibilityRole="alert" style={styles.errorText}>
@@ -253,7 +253,7 @@ export const BiometricLockProvider = ({ children }: React.PropsWithChildren) => 
             <>
               <TouchableOpacity
                 accessibilityRole="button"
-                accessibilityLabel="Unlock Smart Mart"
+                accessibilityLabel="Unlock SmartMartKart"
                 style={[styles.unlockButton, isAuthenticating && styles.unlockButtonDisabled]}
                 disabled={isAuthenticating}
                 activeOpacity={0.85}

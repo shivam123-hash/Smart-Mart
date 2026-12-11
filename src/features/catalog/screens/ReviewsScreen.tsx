@@ -5,6 +5,7 @@ import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacit
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getProductReviews, ProductReview } from '../data/productReviews';
+import { mapReviewRow, productDetailApi } from '../services/productDetailApi';
 
 const { width } = Dimensions.get('window');
 
@@ -98,7 +99,9 @@ const ReviewsScreen = ({ navigation, route }: any) => {
   const insets = useSafeAreaInsets();
   const product = route?.params?.item ?? {};
   const productName = product.name ?? 'Product';
-  const productReviews = getProductReviews(product);
+  const [productReviews, setProductReviews] = useState<ProductReview[]>(() =>
+    Array.isArray(product?.reviews) ? product.reviews : [],
+  );
   const [selectedPhoto, setSelectedPhoto] = useState<string | null>(null);
   const headerEntrance = useRef(new Animated.Value(0)).current;
   const summaryEntrance = useRef(new Animated.Value(0)).current;
@@ -106,6 +109,28 @@ const ReviewsScreen = ({ navigation, route }: any) => {
     productReviews.map(() => new Animated.Value(0)),
   ).current;
   const photoScale = useRef(new Animated.Value(0.88)).current;
+
+  useEffect(() => {
+    if (!product?.id) {
+      return;
+    }
+    let active = true;
+    productDetailApi
+      .getProductReviews(product.id, 50)
+      .then((page) => {
+        if (!active) {
+          return;
+        }
+        console.log('[ReviewsScreen] GET /products/:id/reviews ->', page);
+        setProductReviews(page.data.map(mapReviewRow));
+      })
+      .catch((err) => {
+        console.warn('[ReviewsScreen] GET /products/:id/reviews failed ->', err);
+      });
+    return () => {
+      active = false;
+    };
+  }, [product?.id]);
 
   useEffect(() => {
     const entrance = Animated.stagger(75, [
@@ -162,8 +187,10 @@ const ReviewsScreen = ({ navigation, route }: any) => {
   }, [selectedPhoto, photoScale]);
 
   const averageRating =
-    productReviews.reduce((total, review) => total + review.rating, 0) /
-    productReviews.length;
+    productReviews.length > 0
+      ? productReviews.reduce((total, review) => total + review.rating, 0) /
+        productReviews.length
+      : 0;
 
   const entranceStyle = (animation: Animated.Value) => ({
     opacity: animation,
@@ -247,7 +274,7 @@ const ReviewsScreen = ({ navigation, route }: any) => {
           <ReviewCard
             key={review.id}
             review={review}
-            entrance={reviewEntrances[index]}
+            entrance={reviewEntrances[index] ?? summaryEntrance}
             onPhotoPress={setSelectedPhoto}
           />
         ))}

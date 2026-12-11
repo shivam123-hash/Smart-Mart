@@ -1,6 +1,24 @@
-import React, { createContext, useCallback, useContext, useMemo, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
 import type { ProductItem } from '../../../shared/components/sharedTransition/SharedProductCard';
+import { ApiError } from '../../../shared/api/apiClient';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
+import { useAuth } from '../../auth/context/AuthContext';
+import { productDetailApi } from '../../catalog/services/productDetailApi';
+import {
+  cartApi,
+  resolveCartImage,
+  type CartLineFlag,
+  type CartPricing,
+  type CartView,
+  type ParkedCartSummary,
+} from '../services/cartApi';
 
 export interface CartItem {
   key: string;
@@ -11,16 +29,25 @@ export interface CartItem {
   originalPrice: number;
   image: string;
   quantity: number;
+  availableQty?: number;
+  flags?: CartLineFlag[];
 }
 
 interface CartContextValue {
   items: CartItem[];
   itemCount: number;
+  vendorId: string | null;
+  store: CartView['store'];
+  serverPricing: CartPricing | null;
+  parkedCarts: ParkedCartSummary[];
+  hasIssues: boolean;
+  isSyncing: boolean;
   addProduct: (product: ProductItem) => void;
   addProducts: (products: ProductItem[]) => void;
   updateQuantity: (id: string, delta: number) => void;
   removeProduct: (id: string) => void;
   clearCart: () => void;
+  refreshCart: (vendorId?: string) => Promise<void>;
 }
 
 const CartContext = createContext<CartContextValue | null>(null);
@@ -30,78 +57,318 @@ const parsePrice = (value: string | undefined): number => {
   return Number.isFinite(price) && price > 0 ? price : 0;
 };
 
+function mapCartViewToItems(view: CartView): CartItem[] {
+  return view.items.map((line) => ({
+    key: line.productId,
+    productId: line.productId,
+    name: line.name,
+    size: '',
+    price: line.currentPrice / 100,
+    originalPrice: line.price / 100,
+    image: resolveCartImage(line.image),
+    quantity: line.qty,
+    availableQty: line.availableQty,
+    flags: line.flags,
+  }));
+}
+
 export const CartProvider = ({ children }: React.PropsWithChildren) => {
   const { showDialog, showToast } = useFeedback();
+  const { isAuthenticated, user } = useAuth();
+  const isCustomer = isAuthenticated && user?.role === 'customer';
+
   const [items, setItems] = useState<CartItem[]>([]);
+  const [vendorId, setVendorId] = useState<string | null>(null);
+  const [store, setStore] = useState<CartView['store']>(null);
+  const [serverPricing, setServerPricing] = useState<CartPricing | null>(null);
+  const [parkedCarts, setParkedCarts] = useState<ParkedCartSummary[]>([]);
+  const [hasIssues, setHasIssues] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
 
-  const addProducts = useCallback((products: ProductItem[]) => {
-    const validProducts = products
-      .map((product) => ({
-        ...product,
-        price: parsePrice(product.price),
-        originalPrice: parsePrice(product.originalPrice),
-      }))
-      .filter((product) => product.price > 0 && product.id && product.name && product.image);
+  const applyCartView = useCallback((view: CartView) => {
+    setItems(mapCartViewToItems(view));
+    setVendorId(view.vendorId);
+    setStore(view.store);
+    setServerPricing(view.pricing);
+    setParkedCarts(view.parkedCarts ?? []);
+    setHasIssues(Boolean(view.hasIssues));
+  }, []);
 
-    if (validProducts.length !== products.length) {
-      showDialog('Unable to add items', 'One or more products are missing a valid name, price, or image.');
-      return;
+  const refreshCart = useCallback(
+    async (targetVendorId?: string) => {
+      if (!isCustomer) {
+        return;
+      }
+      setIsSyncing(true);
+      try {
+        const view = await cartApi.getCart(targetVendorId);
+        applyCartView(view);
+      } catch {
+        // Keep current local state if offline
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [applyCartView, isCustomer],
+  );
+
+  useEffect(() => {
+    if (isCustomer) {
+      refreshCart();
+    } else {
+      setItems([]);
+      setVendorId(null);
+      setStore(null);
+      setServerPricing(null);
+      setParkedCarts([]);
+      setHasIssues(false);
     }
-    if (validProducts.length === 0) {
-      return;
-    }
+  }, [isCustomer, refreshCart]);
 
-    setItems((current) => {
-      const next = [...current];
-      validProducts.forEach((product) => {
-        const key = `${product.id}:${product.name}`;
-        const existingIndex = next.findIndex((item) => item.key === key);
-        if (existingIndex !== -1) {
-          next[existingIndex] = {
-            ...next[existingIndex],
-            quantity: next[existingIndex].quantity + 1,
-          };
-        } else {
-          next.push({
-            key,
-            productId: product.id,
-            name: product.name,
-            size: product.size ?? '',
-            price: product.price,
-            originalPrice: product.originalPrice,
-            image: product.image,
-            quantity: 1,
+  const addProducts = useCallback(
+    (products: ProductItem[]) => {
+      const validProducts = products
+        .map((product) => ({
+          ...product,
+          parsedPrice: parsePrice(product.price),
+          parsedOriginalPrice: parsePrice(product.originalPrice),
+        }))
+        .filter((product) => product.parsedPrice > 0 && product.id && product.name && product.image);
+
+      if (validProducts.length !== products.length) {
+        showDialog(
+          'Unable to add items',
+          'One or more products are missing a valid name, price, or image.',
+        );
+        return;
+      }
+      if (validProducts.length === 0) {
+        return;
+      }
+
+      if (!isCustomer) {
+        setItems((current) => {
+          const next = [...current];
+          validProducts.forEach((product) => {
+            const key = `${product.id}:${product.name}`;
+            const existingIndex = next.findIndex((item) => item.key === key);
+            if (existingIndex !== -1) {
+              next[existingIndex] = {
+                ...next[existingIndex],
+                quantity: next[existingIndex].quantity + 1,
+              };
+            } else {
+              next.push({
+                key,
+                productId: product.id,
+                name: product.name,
+                size: product.size ?? '',
+                price: product.parsedPrice,
+                originalPrice: product.parsedOriginalPrice,
+                image: product.image,
+                quantity: 1,
+              });
+            }
           });
+          return next;
+        });
+        showToast(
+          validProducts.length === 1 ? 'Added to cart.' : 'Items added to cart.',
+          'success',
+        );
+        return;
+      }
+
+      // Synced backend cart flow
+      (async () => {
+        setIsSyncing(true);
+        try {
+          let lastParked: ParkedCartSummary | null = null;
+          for (const product of validProducts) {
+            let resolvedVendorId: string | undefined = (product as ProductItem).store?.id;
+            if (!resolvedVendorId) {
+              try {
+                const detail = await productDetailApi.getProductById(product.id);
+                resolvedVendorId = detail.store?.id;
+              } catch {
+                // Fall through to error handling below
+              }
+            }
+
+            if (!resolvedVendorId) {
+              showDialog(
+                'Unable to add item',
+                `Could not determine the store for ${product.name}.`,
+              );
+              continue;
+            }
+
+            const result = await cartApi.addItem({
+              vendorId: resolvedVendorId,
+              productId: product.id,
+              qty: 1,
+            });
+            applyCartView(result.cart);
+            if (result.parked) {
+              lastParked = result.parked;
+            }
+          }
+
+          if (lastParked) {
+            showToast(
+              `Added to cart. Previous basket from ${lastParked.storeName} was saved.`,
+              'info',
+            );
+          } else {
+            showToast(
+              validProducts.length === 1 ? 'Added to cart.' : 'Items added to cart.',
+              'success',
+            );
+          }
+        } catch (error) {
+          const message =
+            error instanceof ApiError
+              ? error.message
+              : 'Unable to add item to cart right now.';
+          showToast(message, 'error');
+        } finally {
+          setIsSyncing(false);
         }
-      });
-      return next;
-    });
-    showToast(validProducts.length === 1 ? 'Added to cart.' : 'Items added to cart.', 'success');
-  }, [showDialog, showToast]);
+      })();
+    },
+    [applyCartView, isCustomer, showDialog, showToast],
+  );
 
-  const addProduct = useCallback((product: ProductItem) => {
-    addProducts([product]);
-  }, [addProducts]);
+  const addProduct = useCallback(
+    (product: ProductItem) => {
+      addProducts([product]);
+    },
+    [addProducts],
+  );
 
-  const updateQuantity = useCallback((id: string, delta: number) => {
-    setItems((current) =>
-      current
-        .map((item) =>
-          item.key === id ? { ...item, quantity: Math.max(0, item.quantity + delta) } : item,
-        )
-        .filter((item) => item.quantity > 0),
-    );
-  }, []);
+  const updateQuantity = useCallback(
+    (id: string, delta: number) => {
+      const target = items.find((item) => item.key === id || item.productId === id);
+      if (!target) {
+        return;
+      }
 
-  const removeProduct = useCallback((id: string) => {
-    setItems((current) => current.filter((item) => item.key !== id));
-  }, []);
+      const nextQty = Math.max(0, Math.min(20, target.quantity + delta));
+      if (target.quantity + delta > 20) {
+        showToast('Maximum 20 units per item.', 'info');
+        return;
+      }
 
-  const clearCart = useCallback(() => setItems([]), []);
+      // Optimistic local update
+      setItems((current) =>
+        current
+          .map((item) =>
+            item.key === target.key ? { ...item, quantity: nextQty } : item,
+          )
+          .filter((item) => item.quantity > 0),
+      );
+
+      if (!isCustomer) {
+        return;
+      }
+
+      (async () => {
+        try {
+          const updated =
+            nextQty === 0
+              ? await cartApi.removeItem(target.productId)
+              : await cartApi.updateItem(target.productId, nextQty);
+          applyCartView(updated);
+        } catch (error) {
+          await refreshCart();
+          const message =
+            error instanceof ApiError
+              ? error.message
+              : 'Unable to update quantity.';
+          showToast(message, 'error');
+        }
+      })();
+    },
+    [applyCartView, isCustomer, items, refreshCart, showToast],
+  );
+
+  const removeProduct = useCallback(
+    (id: string) => {
+      const target = items.find((item) => item.key === id || item.productId === id);
+      setItems((current) =>
+        current.filter((item) => item.key !== id && item.productId !== id),
+      );
+
+      if (!isCustomer || !target) {
+        return;
+      }
+
+      (async () => {
+        try {
+          const updated = await cartApi.removeItem(target.productId);
+          applyCartView(updated);
+        } catch {
+          await refreshCart();
+        }
+      })();
+    },
+    [applyCartView, isCustomer, items, refreshCart],
+  );
+
+  const clearCart = useCallback(() => {
+    setItems([]);
+    setServerPricing(null);
+    setHasIssues(false);
+
+    if (!isCustomer) {
+      return;
+    }
+
+    (async () => {
+      try {
+        const updated = await cartApi.clearCart();
+        applyCartView(updated);
+      } catch {
+        await refreshCart();
+      }
+    })();
+  }, [applyCartView, isCustomer, refreshCart]);
+
   const itemCount = items.reduce((total, item) => total + item.quantity, 0);
+
   const value = useMemo(
-    () => ({ items, itemCount, addProduct, addProducts, updateQuantity, removeProduct, clearCart }),
-    [items, itemCount, addProduct, addProducts, updateQuantity, removeProduct, clearCart],
+    () => ({
+      items,
+      itemCount,
+      vendorId,
+      store,
+      serverPricing,
+      parkedCarts,
+      hasIssues,
+      isSyncing,
+      addProduct,
+      addProducts,
+      updateQuantity,
+      removeProduct,
+      clearCart,
+      refreshCart,
+    }),
+    [
+      items,
+      itemCount,
+      vendorId,
+      store,
+      serverPricing,
+      parkedCarts,
+      hasIssues,
+      isSyncing,
+      addProduct,
+      addProducts,
+      updateQuantity,
+      removeProduct,
+      clearCart,
+      refreshCart,
+    ],
   );
 
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;

@@ -1,49 +1,280 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { Animated, Easing, Modal, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
+import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
+import { Animated, Easing, Image, KeyboardAvoidingView, Modal, Platform, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
+import { launchImageLibrary } from 'react-native-image-picker';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useAuth } from '../../auth/context/AuthContext';
+import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
+import { ApiError } from '../../../shared/api/apiClient';
+import { deliveryApi, DeliveryRiderProfile, KycDocumentKind, RiderKycView } from '../services/deliveryApi';
 
-const DOCUMENTS = [
-  {
-    id: 'license',
-    title: 'Driving licence',
-    detail: 'Verified · Valid through Dec 2026',
-    icon: 'credit-card' as const,
-    reference: 'DL-••••-2048',
-    holder: 'Delivery Partner',
-    issuer: 'Regional Transport Office',
-    validUntil: 'December 2026',
-  },
-  {
-    id: 'registration',
-    title: 'Vehicle registration',
-    detail: 'Verified · Valid through Mar 2027',
-    icon: 'file-text' as const,
-    reference: 'DL 8S AB 2048',
-    holder: 'Delivery Partner',
-    issuer: 'Regional Transport Office',
-    validUntil: 'March 2027',
-  },
-  {
-    id: 'insurance',
-    title: 'Vehicle insurance',
-    detail: 'Verified · Valid through Jun 2027',
-    icon: 'shield' as const,
-    reference: 'POL-••••-4821',
-    holder: 'Delivery Partner',
-    issuer: 'Smart Cover Insurance',
-    validUntil: 'June 2027',
-  },
-];
+type DocId = 'aadhaar' | 'pan' | 'driving_licence' | 'vehicle';
+
+interface PickedPhoto {
+  uri: string;
+  type: string;
+  fileSize: number;
+}
+
+type DocCardItem = {
+  id: DocId;
+  title: string;
+  detail: string;
+  icon: 'credit-card' | 'file-text' | 'shield';
+  reference: string;
+  holder: string;
+  issuer: string;
+  validUntil: string;
+  frontUri?: string;
+  backUri?: string;
+};
+
+function formatKycStatusLabel(status?: string | null): string {
+  const s = (status || 'not_started').toLowerCase();
+  if (s === 'verified') return 'Verified';
+  if (s === 'submitted') return 'Pending approval';
+  if (s === 'rejected') return 'Rejected';
+  return 'Not submitted';
+}
 
 const DeliveryVehicleDocumentsScreen = ({ navigation }: { navigation: any }) => {
-  const [selectedDocument, setSelectedDocument] = useState<(typeof DOCUMENTS)[number] | null>(null);
+  const { isAuthenticated, user } = useAuth();
+  const { showDialog, showToast } = useFeedback();
+  const isDelivery = isAuthenticated && user?.role === 'delivery';
+  const [kyc, setKyc] = useState<RiderKycView | null>(null);
+  const [profile, setProfile] = useState<DeliveryRiderProfile | null>(null);
+  const [selectedDocument, setSelectedDocument] = useState<DocCardItem | null>(null);
+
+  const [activeDocModal, setActiveDocModal] = useState<DocId | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [aadhaarNumber, setAadhaarNumber] = useState('');
+  const [panNumber, setPanNumber] = useState('');
+  const [drivingLicenceNumber, setDrivingLicenceNumber] = useState('');
+  const [plateNumber, setPlateNumber] = useState('');
+  const [rcNumber, setRcNumber] = useState('');
+  const [insurancePolicyNo, setInsurancePolicyNo] = useState('');
+  const [insuranceExpiry, setInsuranceExpiry] = useState('');
+
+  const [docPhotos, setDocPhotos] = useState<Record<DocId, { front?: PickedPhoto; back?: PickedPhoto }>>({
+    aadhaar: {},
+    pan: {},
+    driving_licence: {},
+    vehicle: {},
+  });
+  const [savedDraftDocs, setSavedDraftDocs] = useState<Record<DocId, boolean>>({
+    aadhaar: false,
+    pan: false,
+    driving_licence: false,
+    vehicle: false,
+  });
+
+  const loadKycData = useCallback(() => {
+    if (!isDelivery) return;
+    Promise.allSettled([deliveryApi.getKyc(), deliveryApi.getProfile()]).then(
+      ([kycRes, profileRes]) => {
+        if (kycRes.status === 'fulfilled') setKyc(kycRes.value);
+        if (profileRes.status === 'fulfilled') setProfile(profileRes.value);
+      },
+    );
+  }, [isDelivery]);
+
+  useEffect(() => {
+    loadKycData();
+  }, [loadKycData]);
+
+  const kycStatusLower = (kyc?.status || 'not_started').toLowerCase();
+  const isVerified = kycStatusLower === 'verified';
+  const canEditDocs = !isVerified && (kyc?.canResubmit ?? true);
+
+  const pickPhoto = async (docId: DocId, side: 'front' | 'back') => {
+    try {
+      const result = await launchImageLibrary({
+        mediaType: 'photo',
+        quality: 0.8,
+        selectionLimit: 1,
+      });
+      const asset = result.assets?.[0];
+      if (!asset?.uri) return;
+      const photo: PickedPhoto = {
+        uri: asset.uri,
+        type: asset.type || 'image/jpeg',
+        fileSize: asset.fileSize || 500_000,
+      };
+      setDocPhotos((prev) => ({
+        ...prev,
+        [docId]: { ...prev[docId], [side]: photo },
+      }));
+    } catch {
+      showToast('Could not open photo library', 'error');
+    }
+  };
+
+  const tryUploadPhoto = async (kind: KycDocumentKind, photo?: PickedPhoto): Promise<boolean> => {
+    if (!photo) return false;
+    try {
+      const presigned = await deliveryApi.presignKycDocument(kind, photo.type, photo.fileSize);
+      const blob = await (await fetch(photo.uri)).blob();
+      await fetch(presigned.uploadUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': photo.type },
+        body: blob,
+      });
+      await deliveryApi.attachKycDocument(kind, presigned.publicUrl);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const documentsList: DocCardItem[] = [];
+  if (kyc?.aadhaarNumberMasked || savedDraftDocs.aadhaar) {
+    documentsList.push({
+      id: 'aadhaar',
+      title: 'Aadhaar card',
+      detail: `${kyc?.aadhaarNumberMasked ? formatKycStatusLabel(kyc.status) : 'Ready to submit'} · ${kyc?.aadhaarNumberMasked || `•••• ${aadhaarNumber.slice(-4)}`}`,
+      icon: 'credit-card',
+      reference: kyc?.aadhaarNumberMasked || aadhaarNumber,
+      holder: profile?.name || user?.name || 'Delivery Partner',
+      issuer: 'UIDAI',
+      validUntil: 'Lifetime',
+      frontUri: docPhotos.aadhaar.front?.uri,
+      backUri: docPhotos.aadhaar.back?.uri,
+    });
+  }
+  if (kyc?.panNumberMasked || savedDraftDocs.pan) {
+    documentsList.push({
+      id: 'pan',
+      title: 'PAN card',
+      detail: `${kyc?.panNumberMasked ? formatKycStatusLabel(kyc.status) : 'Ready to submit'} · ${kyc?.panNumberMasked || panNumber}`,
+      icon: 'credit-card',
+      reference: kyc?.panNumberMasked || panNumber,
+      holder: profile?.name || user?.name || 'Delivery Partner',
+      issuer: 'Income Tax Dept',
+      validUntil: 'Lifetime',
+      frontUri: docPhotos.pan.front?.uri,
+      backUri: docPhotos.pan.back?.uri,
+    });
+  }
+  if (kyc?.drivingLicenceNumberMasked || savedDraftDocs.driving_licence) {
+    documentsList.push({
+      id: 'driving_licence',
+      title: 'Driving licence',
+      detail: `${kyc?.drivingLicenceNumberMasked ? formatKycStatusLabel(kyc.status) : 'Ready to submit'} · ${kyc?.drivingLicenceNumberMasked || drivingLicenceNumber}`,
+      icon: 'credit-card',
+      reference: kyc?.drivingLicenceNumberMasked || drivingLicenceNumber,
+      holder: profile?.name || user?.name || 'Delivery Partner',
+      issuer: 'Regional Transport Office',
+      validUntil: 'On file',
+      frontUri: docPhotos.driving_licence.front?.uri,
+      backUri: docPhotos.driving_licence.back?.uri,
+    });
+  }
+  if (kyc?.vehicleRegistrationNumberMasked || kyc?.vehicleRcNumberMasked || savedDraftDocs.vehicle) {
+    documentsList.push({
+      id: 'vehicle',
+      title: 'Vehicle RC & Insurance',
+      detail: `${kyc?.vehicleRegistrationNumberMasked ? formatKycStatusLabel(kyc.status) : 'Ready to submit'} · ${kyc?.vehicleRegistrationNumberMasked || plateNumber}`,
+      icon: 'file-text',
+      reference: kyc?.vehicleRcNumberMasked || rcNumber || plateNumber,
+      holder: profile?.name || user?.name || 'Delivery Partner',
+      issuer: 'Regional Transport Office',
+      validUntil: kyc?.vehicleInsuranceExpiresOn || insuranceExpiry || 'On file',
+      frontUri: docPhotos.vehicle.front?.uri,
+      backUri: docPhotos.vehicle.back?.uri,
+    });
+  }
+
+  const handleSaveSingleDoc = async () => {
+    if (!activeDocModal) return;
+    const photos = docPhotos[activeDocModal];
+    if (!photos.front || !photos.back) {
+      showDialog('Photos required', 'Please upload both Front and Back photos of this document.');
+      return;
+    }
+
+    if (activeDocModal === 'aadhaar') {
+      const clean = aadhaarNumber.replace(/\s+/g, '');
+      if (!/^\d{12}$/.test(clean)) {
+        showDialog('Invalid Aadhaar', 'Aadhaar number must be 12 digits.');
+        return;
+      }
+      setAadhaarNumber(clean);
+      await tryUploadPhoto('aadhaar', photos.front);
+      await tryUploadPhoto('aadhaar', photos.back);
+    } else if (activeDocModal === 'pan') {
+      const clean = panNumber.replace(/\s+/g, '').toUpperCase();
+      if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(clean)) {
+        showDialog('Invalid PAN', 'Enter a valid PAN (e.g. ABCDE1234F).');
+        return;
+      }
+      setPanNumber(clean);
+      await tryUploadPhoto('pan', photos.front);
+      await tryUploadPhoto('pan', photos.back);
+    } else if (activeDocModal === 'driving_licence') {
+      const clean = drivingLicenceNumber.replace(/\s+/g, '').toUpperCase();
+      if (!/^[A-Z0-9]{8,20}$/.test(clean)) {
+        showDialog('Invalid Driving Licence', 'Driving licence must be 8 to 20 letters/digits.');
+        return;
+      }
+      setDrivingLicenceNumber(clean);
+      await tryUploadPhoto('driving_licence', photos.front);
+      await tryUploadPhoto('driving_licence', photos.back);
+    } else if (activeDocModal === 'vehicle') {
+      if (!plateNumber.trim() || !rcNumber.trim() || !insurancePolicyNo.trim() || !insuranceExpiry.trim()) {
+        showDialog(
+          'Incomplete vehicle details',
+          'Please fill Plate, RC number, Insurance policy number, and Expiry (YYYY-MM-DD).',
+        );
+        return;
+      }
+      await tryUploadPhoto('vehicle_rc', photos.front);
+      await tryUploadPhoto('vehicle_insurance', photos.back);
+    }
+
+    setSavedDraftDocs((prev) => ({ ...prev, [activeDocModal]: true }));
+    setActiveDocModal(null);
+    showToast('Document saved', 'success');
+  };
+
+  const canSubmitAll =
+    (savedDraftDocs.aadhaar && savedDraftDocs.pan && savedDraftDocs.driving_licence) ||
+    kyc?.status === 'rejected';
+
+  const handleSubmitKyc = async () => {
+    if (submitting || !canSubmitAll) return;
+    setSubmitting(true);
+    try {
+      const updated = await deliveryApi.submitKyc({
+        aadhaarNumber: aadhaarNumber.replace(/\s+/g, ''),
+        panNumber: panNumber.replace(/\s+/g, '').toUpperCase(),
+        drivingLicenceNumber: drivingLicenceNumber.replace(/\s+/g, '').toUpperCase(),
+        ...(savedDraftDocs.vehicle
+          ? {
+              vehicle: {
+                vehicleRegistrationNumber: plateNumber.trim(),
+                vehicleRcNumber: rcNumber.trim(),
+                vehicleInsurancePolicyNumber: insurancePolicyNo.trim(),
+                vehicleInsuranceExpiresOn: insuranceExpiry.trim(),
+              },
+            }
+          : {}),
+      });
+      setKyc(updated);
+      showToast('Documents submitted for admin approval', 'success');
+    } catch (error) {
+      const msg = error instanceof ApiError ? error.message : 'Unable to submit documents';
+      showDialog('Submission failed', msg);
+    } finally {
+      setSubmitting(false);
+    }
+  };
   const insets = useSafeAreaInsets();
   const headerAnim = useRef(new Animated.Value(0)).current;
   const vehicleAnim = useRef(new Animated.Value(0)).current;
-  const documentAnims = useRef(DOCUMENTS.map(() => new Animated.Value(0))).current;
+  const documentAnims = useRef(Array.from({ length: 5 }, () => new Animated.Value(0))).current;
 
   useEffect(() => {
     const entrance = Animated.stagger(100, [
@@ -139,25 +370,41 @@ const DeliveryVehicleDocumentsScreen = ({ navigation }: { navigation: any }) => 
             </View>
             <View style={styles.vehicleStatus}>
               <View style={styles.statusDot} />
-              <LocalizedText style={styles.vehicleStatusText}>ACTIVE VEHICLE</LocalizedText>
+              <LocalizedText style={styles.vehicleStatusText}>
+                {formatKycStatusLabel(kyc?.status).toUpperCase()}
+              </LocalizedText>
             </View>
           </View>
-          <LocalizedText style={styles.vehicleType}>Scooter</LocalizedText>
-          <LocalizedText style={styles.vehicleModel}>Honda Activa · Petrol</LocalizedText>
+          <LocalizedText style={styles.vehicleType}>
+            {profile?.vehicleType ? profile.vehicleType.toUpperCase() : 'Vehicle'}
+          </LocalizedText>
+          <LocalizedText style={styles.vehicleModel}>
+            {isVerified
+              ? 'Verified by admin · Ready for deliveries'
+              : kycStatusLower === 'submitted'
+                ? 'Documents submitted · Waiting for admin approval'
+                : kycStatusLower === 'rejected'
+                  ? `Rejected: ${kyc?.rejectedReason || 'Please resubmit valid documents'}`
+                  : 'Submit your documents to receive orders'}
+          </LocalizedText>
           <View style={styles.plate}>
             <Icon name="hash" size={13} color="#62736a" />
-            <LocalizedText style={styles.plateText}>DL 8S AB 2048</LocalizedText>
+            <LocalizedText style={styles.plateText}>
+              {kyc?.vehicleRegistrationNumberMasked || 'No vehicle plate on file'}
+            </LocalizedText>
           </View>
           <View style={styles.vehicleDivider} />
           <View style={styles.vehicleMeta}>
             <View style={styles.vehicleMetaItem}>
               <LocalizedText style={styles.metaLabel}>VEHICLE TYPE</LocalizedText>
-              <LocalizedText style={styles.metaValue}>Two-wheeler</LocalizedText>
+              <LocalizedText style={styles.metaValue}>
+                {profile?.vehicleType || 'Not set'}
+              </LocalizedText>
             </View>
             <View style={styles.metaSeparator} />
             <View style={styles.vehicleMetaItem}>
-              <LocalizedText style={styles.metaLabel}>DELIVERY STATUS</LocalizedText>
-              <LocalizedText style={styles.metaValue}>Approved</LocalizedText>
+              <LocalizedText style={styles.metaLabel}>APPROVAL STATUS</LocalizedText>
+              <LocalizedText style={styles.metaValue}>{formatKycStatusLabel(kyc?.status)}</LocalizedText>
             </View>
           </View>
         </Animated.View>
@@ -166,17 +413,30 @@ const DeliveryVehicleDocumentsScreen = ({ navigation }: { navigation: any }) => 
           <View>
             <LocalizedText style={styles.sectionTitle}>Required documents</LocalizedText>
             <LocalizedText style={styles.sectionSubtitle}>
-              Keep these up to date to stay ready for deliveries
+              Only submitted documents appear here
             </LocalizedText>
           </View>
           <View style={styles.verifiedCount}>
-            <Icon name="check" size={11} color="#258B3E" />
-            <LocalizedText style={styles.verifiedCountText}>3 / 3</LocalizedText>
+            <Icon name={isVerified ? 'check' : 'file-text'} size={11} color="#258B3E" />
+            <LocalizedText style={styles.verifiedCountText}>
+              {documentsList.length} filled
+            </LocalizedText>
           </View>
         </View>
 
-        {DOCUMENTS.map((document, index) => {
-          const anim = documentAnims[index];
+        {documentsList.length === 0 ? (
+          <View style={[styles.documentCard, { flexDirection: 'column', alignItems: 'center', paddingVertical: 24 }]}>
+            <Icon name="file-plus" size={28} color="#9ca3af" />
+            <LocalizedText style={[styles.documentTitle, { marginTop: 10 }]}>
+              No documents submitted yet
+            </LocalizedText>
+            <LocalizedText style={[styles.documentDetail, { textAlign: 'center', marginTop: 4 }]}>
+              Add your Aadhaar, PAN, Driving Licence, and Vehicle details so an admin can approve your account.
+            </LocalizedText>
+          </View>
+        ) : (
+          documentsList.map((document, index) => {
+          const anim = documentAnims[index] || documentAnims[0];
           return (
             <Animated.View
               key={document.id}
@@ -211,7 +471,73 @@ const DeliveryVehicleDocumentsScreen = ({ navigation }: { navigation: any }) => 
               </TouchableOpacity>
             </Animated.View>
           );
-        })}
+        })
+        )}
+
+        {canEditDocs && (
+          <View style={{ marginTop: 14 }}>
+            <LocalizedText style={[styles.sectionTitle, { marginBottom: 8 }]}>
+              Fill each document separately
+            </LocalizedText>
+            {(
+              [
+                { id: 'aadhaar', title: 'Aadhaar Card', required: true },
+                { id: 'pan', title: 'PAN Card', required: true },
+                { id: 'driving_licence', title: 'Driving Licence', required: true },
+                { id: 'vehicle', title: 'Vehicle RC & Insurance', required: false },
+              ] as { id: DocId; title: string; required: boolean }[]
+            ).map((item) => {
+              const isFilled =
+                savedDraftDocs[item.id] ||
+                (item.id === 'aadhaar' && Boolean(kyc?.aadhaarNumberMasked)) ||
+                (item.id === 'pan' && Boolean(kyc?.panNumberMasked)) ||
+                (item.id === 'driving_licence' && Boolean(kyc?.drivingLicenceNumberMasked)) ||
+                (item.id === 'vehicle' && Boolean(kyc?.vehicleRegistrationNumberMasked));
+              return (
+                <TouchableOpacity
+                  key={item.id}
+                  onPress={() => setActiveDocModal(item.id)}
+                  activeOpacity={0.85}
+                  style={styles.documentCard}
+                >
+                  <View style={styles.documentIcon}>
+                    <Icon name={isFilled ? 'check-circle' : 'upload'} size={18} color={isFilled ? '#258B3E' : '#4a78ad'} />
+                  </View>
+                  <View style={styles.documentCopy}>
+                    <LocalizedText style={styles.documentTitle}>
+                      {item.title} {item.required ? '*' : '(Optional)'}
+                    </LocalizedText>
+                    <LocalizedText style={styles.documentDetail}>
+                      {isFilled ? 'Filled · Tap to update front & back photos' : 'Tap to add number, front & back pics'}
+                    </LocalizedText>
+                  </View>
+                  <Icon name="chevron-right" size={16} color="#a0aaa2" />
+                </TouchableOpacity>
+              );
+            })}
+
+            {canSubmitAll && (
+              <TouchableOpacity
+                accessibilityRole="button"
+                activeOpacity={0.85}
+                disabled={submitting}
+                onPress={handleSubmitKyc}
+                style={{
+                  backgroundColor: '#258B3E',
+                  borderRadius: 16,
+                  paddingVertical: 14,
+                  alignItems: 'center',
+                  marginTop: 12,
+                  marginBottom: 8,
+                }}
+              >
+                <LocalizedText style={{ color: '#ffffff', fontWeight: '700', fontSize: 15 }}>
+                  {submitting ? 'Submitting...' : 'Submit All for Admin Approval'}
+                </LocalizedText>
+              </TouchableOpacity>
+            )}
+          </View>
+        )}
 
         <View style={styles.infoCard}>
           <View style={styles.infoIcon}>
@@ -287,9 +613,38 @@ const DeliveryVehicleDocumentsScreen = ({ navigation }: { navigation: any }) => 
                   </View>
                 </View>
                 <View style={styles.previewStamp}>
-                  <Icon name="check" size={13} color="#258B3E" />
-                  <LocalizedText style={styles.previewStampText}>VERIFIED</LocalizedText>
+                  <Icon
+                    name={kyc?.status === 'verified' ? 'check' : 'clock'}
+                    size={13}
+                    color={kyc?.status === 'verified' ? '#258B3E' : '#d97706'}
+                  />
+                  <LocalizedText
+                    style={[
+                      styles.previewStampText,
+                      kyc?.status !== 'verified' && { color: '#d97706' },
+                    ]}
+                  >
+                    {(kyc?.status || 'DRAFT').toUpperCase()}
+                  </LocalizedText>
                 </View>
+                {(selectedDocument.frontUri || selectedDocument.backUri) && (
+                  <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+                    {selectedDocument.frontUri ? (
+                      <Image
+                        source={{ uri: selectedDocument.frontUri }}
+                        style={{ flex: 1, height: 90, borderRadius: 10, backgroundColor: '#f3f4f6' }}
+                        resizeMode="cover"
+                      />
+                    ) : null}
+                    {selectedDocument.backUri ? (
+                      <Image
+                        source={{ uri: selectedDocument.backUri }}
+                        style={{ flex: 1, height: 90, borderRadius: 10, backgroundColor: '#f3f4f6' }}
+                        resizeMode="cover"
+                      />
+                    ) : null}
+                  </View>
+                )}
                 <LocalizedText style={styles.previewDisclaimer}>
                   Preview only. This is not an official document.
                 </LocalizedText>
@@ -297,6 +652,178 @@ const DeliveryVehicleDocumentsScreen = ({ navigation }: { navigation: any }) => 
             </ScrollView>
           )}
         </View>
+      </Modal>
+
+      <Modal
+        transparent
+        visible={activeDocModal !== null}
+        animationType="slide"
+        statusBarTranslucent
+        onRequestClose={() => setActiveDocModal(null)}
+      >
+        <KeyboardAvoidingView
+          style={{ flex: 1 }}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+          <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
+            <View style={{ backgroundColor: '#ffffff', borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, maxHeight: '88%' }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                <LocalizedText style={{ fontSize: 18, fontWeight: '700', color: '#1a1a1a' }}>
+                  {activeDocModal === 'aadhaar'
+                    ? 'Aadhaar Card'
+                    : activeDocModal === 'pan'
+                      ? 'PAN Card'
+                      : activeDocModal === 'driving_licence'
+                        ? 'Driving Licence'
+                        : 'Vehicle RC & Insurance'}
+                </LocalizedText>
+                <TouchableOpacity onPress={() => setActiveDocModal(null)}>
+                  <Icon name="x" size={22} color="#6b7280" />
+                </TouchableOpacity>
+              </View>
+              <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+                {activeDocModal === 'aadhaar' && (
+                  <>
+                    <LocalizedText style={{ fontSize: 12, fontWeight: '600', color: '#4b5563', marginTop: 8 }}>
+                      Aadhaar Number (12 digits)
+                    </LocalizedText>
+                    <LocalizedTextInput
+                      style={{ borderWidth: 1, borderColor: '#d1d5db', borderRadius: 12, padding: 12, marginTop: 4, color: '#1a1a1a' }}
+                      keyboardType="number-pad"
+                      maxLength={14}
+                      placeholder="123412341234"
+                      placeholderTextColor="#9ca3af"
+                      value={aadhaarNumber}
+                      onChangeText={setAadhaarNumber}
+                    />
+                  </>
+                )}
+
+                {activeDocModal === 'pan' && (
+                  <>
+                    <LocalizedText style={{ fontSize: 12, fontWeight: '600', color: '#4b5563', marginTop: 8 }}>
+                      PAN Number
+                    </LocalizedText>
+                    <LocalizedTextInput
+                      style={{ borderWidth: 1, borderColor: '#d1d5db', borderRadius: 12, padding: 12, marginTop: 4, color: '#1a1a1a' }}
+                      autoCapitalize="characters"
+                      maxLength={10}
+                      placeholder="ABCDE1234F"
+                      placeholderTextColor="#9ca3af"
+                      value={panNumber}
+                      onChangeText={setPanNumber}
+                    />
+                  </>
+                )}
+
+                {activeDocModal === 'driving_licence' && (
+                  <>
+                    <LocalizedText style={{ fontSize: 12, fontWeight: '600', color: '#4b5563', marginTop: 8 }}>
+                      Driving Licence Number
+                    </LocalizedText>
+                    <LocalizedTextInput
+                      style={{ borderWidth: 1, borderColor: '#d1d5db', borderRadius: 12, padding: 12, marginTop: 4, color: '#1a1a1a' }}
+                      autoCapitalize="characters"
+                      maxLength={20}
+                      placeholder="DL0120210012345"
+                      placeholderTextColor="#9ca3af"
+                      value={drivingLicenceNumber}
+                      onChangeText={setDrivingLicenceNumber}
+                    />
+                  </>
+                )}
+
+                {activeDocModal === 'vehicle' && (
+                  <>
+                    <LocalizedTextInput
+                      style={{ borderWidth: 1, borderColor: '#d1d5db', borderRadius: 12, padding: 12, marginTop: 8, color: '#1a1a1a' }}
+                      autoCapitalize="characters"
+                      placeholder="Plate e.g. DL 8S AB 2048"
+                      placeholderTextColor="#9ca3af"
+                      value={plateNumber}
+                      onChangeText={setPlateNumber}
+                    />
+                    <LocalizedTextInput
+                      style={{ borderWidth: 1, borderColor: '#d1d5db', borderRadius: 12, padding: 12, marginTop: 8, color: '#1a1a1a' }}
+                      autoCapitalize="characters"
+                      placeholder="RC Number e.g. DL0820230012345"
+                      placeholderTextColor="#9ca3af"
+                      value={rcNumber}
+                      onChangeText={setRcNumber}
+                    />
+                    <LocalizedTextInput
+                      style={{ borderWidth: 1, borderColor: '#d1d5db', borderRadius: 12, padding: 12, marginTop: 8, color: '#1a1a1a' }}
+                      placeholder="Insurance Policy Number"
+                      placeholderTextColor="#9ca3af"
+                      value={insurancePolicyNo}
+                      onChangeText={setInsurancePolicyNo}
+                    />
+                    <LocalizedTextInput
+                      style={{ borderWidth: 1, borderColor: '#d1d5db', borderRadius: 12, padding: 12, marginTop: 8, color: '#1a1a1a' }}
+                      placeholder="Insurance Expiry (YYYY-MM-DD)"
+                      placeholderTextColor="#9ca3af"
+                      value={insuranceExpiry}
+                      onChangeText={setInsuranceExpiry}
+                    />
+                  </>
+                )}
+
+                {activeDocModal && (
+                  <View style={{ flexDirection: 'row', gap: 12, marginTop: 16 }}>
+                    {(['front', 'back'] as const).map((side) => {
+                      const picked = docPhotos[activeDocModal]?.[side];
+                      return (
+                        <TouchableOpacity
+                          key={side}
+                          onPress={() => pickPhoto(activeDocModal, side)}
+                          style={{
+                            flex: 1,
+                            height: 110,
+                            borderRadius: 14,
+                            borderWidth: 1.5,
+                            borderStyle: 'dashed',
+                            borderColor: picked ? '#258B3E' : '#cbd5e1',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            overflow: 'hidden',
+                            backgroundColor: '#f8fafc',
+                          }}
+                        >
+                          {picked ? (
+                            <Image source={{ uri: picked.uri }} style={{ width: '100%', height: '100%' }} resizeMode="cover" />
+                          ) : (
+                            <>
+                              <Icon name="camera" size={20} color="#64748b" />
+                              <LocalizedText style={{ fontSize: 12, color: '#475569', marginTop: 6, fontWeight: '600' }}>
+                                {side === 'front' ? 'Front Photo' : 'Back Photo'}
+                              </LocalizedText>
+                            </>
+                          )}
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                )}
+
+                <TouchableOpacity
+                  style={{
+                    backgroundColor: '#258B3E',
+                    borderRadius: 14,
+                    paddingVertical: 14,
+                    alignItems: 'center',
+                    marginTop: 18,
+                    marginBottom: Math.max(insets.bottom, 12),
+                  }}
+                  onPress={handleSaveSingleDoc}
+                >
+                  <LocalizedText style={{ color: '#ffffff', fontWeight: '700', fontSize: 15 }}>
+                    Save Document
+                  </LocalizedText>
+                </TouchableOpacity>
+              </ScrollView>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
       </Modal>
     </SafeAreaView>
   );

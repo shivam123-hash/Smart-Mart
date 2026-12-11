@@ -1,26 +1,18 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
-import { View, StyleSheet, ScrollView, StatusBar, Animated, Easing, LayoutAnimation, Linking, Platform, UIManager } from 'react-native';
+import { Alert, View, StyleSheet, ScrollView, StatusBar, Animated, Easing, LayoutAnimation, Linking, Platform, UIManager } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { supportApi } from '../services/supportApi';
+import type { Faq, FaqCategory } from '../services/supportApi';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);
 }
 
-const SUPPORT_PHONE = '+12025550147';
-const SUPPORT_EMAIL = 'support@yourapp.com';
-
-type CategoryId = 'all' | 'orders' | 'payments' | 'delivery' | 'account';
-
-interface Faq {
-  id: string;
-  category: Exclude<CategoryId, 'all'>;
-  question: string;
-  answer: string;
-}
+type CategoryId = 'all' | FaqCategory;
 
 const CATEGORIES: { id: CategoryId; label: string; icon: string; color: string }[] = [
   { id: 'all', label: 'All', icon: 'grid', color: '#258B3E' },
@@ -34,78 +26,6 @@ const CONTACT_OPTIONS = [
   { id: 'chat', title: 'Live Chat', subtitle: 'Replies in 2 mins', icon: 'message-circle', color: '#258B3E' },
   { id: 'call', title: 'Call Us', subtitle: '9 AM - 9 PM', icon: 'phone', color: '#4A90E2' },
   { id: 'email', title: 'Email', subtitle: 'Within 24 hrs', icon: 'mail', color: '#F39C12' },
-];
-
-const FAQS: Faq[] = [
-  {
-    id: '1',
-    category: 'orders',
-    question: 'How do I track my order?',
-    answer:
-      'Go to My Orders and tap Track on any active order. You will see live status updates and the expected delivery time.',
-  },
-  {
-    id: '2',
-    category: 'orders',
-    question: 'Can I cancel or change my order?',
-    answer:
-      'You can cancel an order before it is marked as Preparing. After that, the items are packed and cannot be changed.',
-  },
-  {
-    id: '3',
-    category: 'orders',
-    question: 'An item is missing or damaged. What should I do?',
-    answer:
-      'Open the order in My Orders, tap Need Help and select the item. We will refund or replace it after a quick review.',
-  },
-  {
-    id: '4',
-    category: 'payments',
-    question: 'Which payment methods are accepted?',
-    answer:
-      'We accept Visa and Mastercard cards, UPI apps such as Google Pay and PhonePe, and wallets like Paytm.',
-  },
-  {
-    id: '5',
-    category: 'payments',
-    question: 'My payment failed but money was deducted.',
-    answer:
-      'Failed payments are usually refunded to the original method within 5-7 business days. If not, contact support with your order ID.',
-  },
-  {
-    id: '6',
-    category: 'payments',
-    question: 'How do I change my default payment method?',
-    answer:
-      'Open Profile > Payment Methods, then tap Set Default on the method you want to use first.',
-  },
-  {
-    id: '7',
-    category: 'delivery',
-    question: 'How long does delivery take?',
-    answer:
-      'Most orders arrive within 30-45 minutes. During peak hours or bad weather, it can take a little longer.',
-  },
-  {
-    id: '8',
-    category: 'delivery',
-    question: 'How do I change my delivery address?',
-    answer:
-      'Update your addresses in Profile > Saved Addresses. You can pick a different address at checkout before you place the order.',
-  },
-  {
-    id: '9',
-    category: 'account',
-    question: 'How do I update my phone number or email?',
-    answer: 'Go to Profile and tap Edit Profile. Update your details and save the changes.',
-  },
-  {
-    id: '10',
-    category: 'account',
-    question: 'How do I delete my account?',
-    answer:
-      'Contact support from this screen and we will help you delete your account and associated data.',
-  },
 ];
 
 /* ----------------------------- FAQ ITEM ----------------------------- */
@@ -182,6 +102,10 @@ const HelpScreen = ({ navigation }: any) => {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<CategoryId>('all');
   const [openId, setOpenId] = useState<string | null>(null);
+  const [faqs, setFaqs] = useState<Faq[]>([]);
+  const [faqLoading, setFaqLoading] = useState(true);
+  const [supportPhone, setSupportPhone] = useState<string | null>(null);
+  const [supportEmail, setSupportEmail] = useState<string | null>(null);
 
   // Animations
   const headerAnim = useRef(new Animated.Value(0)).current;
@@ -189,6 +113,47 @@ const HelpScreen = ({ navigation }: any) => {
   const contactAnims = useRef(CONTACT_OPTIONS.map(() => new Animated.Value(0))).current;
   const faqAnim = useRef(new Animated.Value(0)).current;
   const orderHelpAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    let active = true;
+
+    supportApi
+      .getFaqs()
+      .then((items) => {
+        if (active) setFaqs(items);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          Alert.alert(
+            'Help content unavailable',
+            error instanceof Error ? error.message : 'Please try again later.',
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setFaqLoading(false);
+      });
+
+    supportApi
+      .getPublicSettings()
+      .then((settings) => {
+        if (!active) return;
+        setSupportPhone(settings.supportPhone);
+        setSupportEmail(settings.supportEmail);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          Alert.alert(
+            'Support contacts unavailable',
+            error instanceof Error ? error.message : 'Please try again later.',
+          );
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     Animated.stagger(70, [
@@ -233,13 +198,13 @@ const HelpScreen = ({ navigation }: any) => {
 
   const filteredFaqs = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return FAQS.filter((f) => {
+    return faqs.filter((f) => {
       const matchCat = category === 'all' || f.category === category;
       const matchQuery =
         !q || f.question.toLowerCase().includes(q) || f.answer.toLowerCase().includes(q);
       return matchCat && matchQuery;
     });
-  }, [query, category]);
+  }, [faqs, query, category]);
 
   const animateLayout = () =>
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
@@ -267,12 +232,30 @@ const HelpScreen = ({ navigation }: any) => {
         navigation.navigate('LiveChatScreen');
         break;
       case 'call':
-        Linking.openURL(`tel:${SUPPORT_PHONE}`).catch(() => {});
+        if (!supportPhone) {
+          Alert.alert('Support phone unavailable', 'Please try again later.');
+          break;
+        }
+        Linking.openURL(`tel:${supportPhone}`).catch((error: unknown) => {
+          Alert.alert(
+            'Unable to start call',
+            error instanceof Error ? error.message : 'Please try again.',
+          );
+        });
         break;
       case 'email':
+        if (!supportEmail) {
+          Alert.alert('Support email unavailable', 'Please try again later.');
+          break;
+        }
         Linking.openURL(
-          `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent('Help needed')}`
-        ).catch(() => {});
+          `mailto:${supportEmail}?subject=${encodeURIComponent('Help needed')}`,
+        ).catch((error: unknown) => {
+          Alert.alert(
+            'Unable to open email',
+            error instanceof Error ? error.message : 'Please try again.',
+          );
+        });
         break;
     }
   };
@@ -445,7 +428,11 @@ const HelpScreen = ({ navigation }: any) => {
             })}
           </ScrollView>
 
-          {filteredFaqs.length > 0 ? (
+          {faqLoading ? (
+            <View style={styles.emptyWrapper}>
+              <LocalizedText style={styles.emptySubtitle}>Loading help content...</LocalizedText>
+            </View>
+          ) : filteredFaqs.length > 0 ? (
             <View style={styles.faqCard}>
               {filteredFaqs.map((faq, index) => (
                 <FaqItem

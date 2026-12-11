@@ -1,91 +1,88 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
-import { View, StyleSheet, ScrollView, StatusBar, Animated, Image, FlatList, Modal, TouchableWithoutFeedback, Dimensions } from 'react-native';
+import { View, StyleSheet, ScrollView, StatusBar, Animated, Image, FlatList, Modal, TouchableWithoutFeedback, Dimensions, RefreshControl, ActivityIndicator, KeyboardAvoidingView, Platform } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { OrderListSkeleton } from '../../../shared/components/ShimmerSkeleton';
+import { AnimatedCardEntrance } from '../../../shared/components/AnimatedCardEntrance';
 import { ProductDetailPressable } from '../../../shared/components/sharedTransition';
 import { useCart } from '../../cart/context/CartContext';
+import { useAuth } from '../../auth/context/AuthContext';
+import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
+import { ApiError } from '../../../shared/api/apiClient';
+import { formatPaiseToRupees } from '../../home/services/homeApi';
+import {
+  ordersApi,
+  mapOrderSummaryToCard,
+  resolveOrderItemImage,
+  MappedOrderCard,
+} from '../services/ordersApi';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 
 const TABS = ['All', 'Ongoing', 'Completed', 'Cancelled'];
 
-const ORDERS = [
-  {
-    id: 'ORD-78421',
-    date: '12 Oct 2026, 2:30 PM',
-    status: 'Delivered',
-    statusColor: '#258B3E',
-    items: 4,
-    total: '₹48.50',
-    image: 'https://cdn-icons-png.flaticon.com/512/2553/2553691.png',
-    products: 'Surf Excel, Fortune Dal, Apples...',
-  },
-  {
-    id: 'ORD-78395',
-    date: '10 Oct 2026, 11:15 AM',
-    status: 'On the way',
-    statusColor: '#4A90E2',
-    items: 2,
-    total: '₹22.00',
-    image: 'https://cdn-icons-png.flaticon.com/512/869/869687.png',
-    products: 'Amul Milk, Tropicana Juice',
-  },
-  {
-    id: 'ORD-78310',
-    date: '08 Oct 2026, 6:45 PM',
-    status: 'Processing',
-    statusColor: '#F39C12',
-    items: 6,
-    total: '₹67.80',
-    image: 'https://cdn-icons-png.flaticon.com/512/3014/3014436.png',
-    products: 'Aashirvaad Atta, Rice, Oil...',
-  },
-  {
-    id: 'ORD-78244',
-    date: '05 Oct 2026, 1:20 PM',
-    status: 'Cancelled',
-    statusColor: '#ff4d4f',
-    items: 3,
-    total: '₹19.50',
-    image: 'https://cdn-icons-png.flaticon.com/512/3143/3143645.png',
-    products: 'Chicken Breast, Eggs',
-  },
-  {
-    id: 'ORD-78188',
-    date: '02 Oct 2026, 9:10 AM',
-    status: 'Delivered',
-    statusColor: '#258B3E',
-    items: 5,
-    total: '₹35.20',
-    image: 'https://cdn-icons-png.flaticon.com/512/924/924514.png',
-    products: 'Tata Tea, Maggi, Chips...',
-  },
-];
+const ORDERS: MappedOrderCard[] = [];
 
-const DEFAULT_REORDER_ITEMS = [
-  { id: '1', name: 'Surf Excel Easy Wash Detergent Powder', size: '1 kg', qty: 1, price: '₹12', image: 'https://cdn-icons-png.flaticon.com/512/2553/2553691.png' },
-  { id: '2', name: 'Fortune Arhar Dal (Toor Dal)', size: '1 kg', qty: 2, price: '₹10', image: 'https://cdn-icons-png.flaticon.com/512/2553/2553609.png' },
-  { id: '3', name: 'Fresh Apples (Fuji)', size: '1 kg', qty: 1, price: '₹4', image: 'https://cdn-icons-png.flaticon.com/512/3194/3194591.png' },
-];
+const DEFAULT_REORDER_ITEMS: any[] = [];
 
 const MyOrdersScreen = ({ navigation }: any) => {
   const { addProducts } = useCart();
+  const { isAuthenticated, user } = useAuth();
+  const { showToast } = useFeedback();
+  const isCustomer = isAuthenticated && user?.role === 'customer';
   const insets = useSafeAreaInsets();
   const [activeTab, setActiveTab] = useState('All');
+  const [orders, setOrders] = useState<MappedOrderCard[]>(ORDERS as MappedOrderCard[]);
+  const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [showRateSheet, setShowRateSheet] = useState(false);
   const [showReorderSheet, setShowReorderSheet] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<any>(null);
   const [rating, setRating] = useState(0);
   const [review, setReview] = useState('');
-  const [reorderItems, setReorderItems] = useState(DEFAULT_REORDER_ITEMS);
+  const [submittingRating, setSubmittingRating] = useState(false);
+  const [reorderItems, setReorderItems] = useState<any[]>(DEFAULT_REORDER_ITEMS);
+  const [reorderStore, setReorderStore] = useState<{ id: string; storeName: string; slug?: string } | null>(null);
+
+  const loadOrders = useCallback(async (isRefresh = false) => {
+    if (!isCustomer) {
+      setOrders(ORDERS as MappedOrderCard[]);
+      return;
+    }
+    if (isRefresh) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
+    try {
+      const response = await ordersApi.listOrders({ limit: 30 });
+      const mapped = (response.data || []).map(mapOrderSummaryToCard);
+      setOrders(mapped);
+    } catch (error) {
+      const msg = error instanceof ApiError ? error.message : 'Unable to load orders';
+      showToast(msg, 'error');
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [isCustomer, showToast]);
+
+  useEffect(() => {
+    loadOrders(false);
+    const unsubscribe = navigation?.addListener?.('focus', () => {
+      loadOrders(false);
+    });
+    return unsubscribe;
+  }, [loadOrders, navigation]);
 
   // Animations
   const headerAnim = useRef(new Animated.Value(0)).current;
   const tabsAnim = useRef(new Animated.Value(0)).current;
   const listAnim = useRef(new Animated.Value(0)).current;
+  const defaultItemAnim = useRef(new Animated.Value(1)).current;
   const itemAnims = useRef(ORDERS.map(() => new Animated.Value(0))).current;
 
   // Sheet animations
@@ -132,7 +129,6 @@ const MyOrdersScreen = ({ navigation }: any) => {
   // Reorder sheet animation
   useEffect(() => {
     if (showReorderSheet) {
-      setReorderItems(DEFAULT_REORDER_ITEMS.map((i) => ({ ...i })));
       Animated.parallel([
         Animated.spring(reorderSlide, { toValue: 0, friction: 9, tension: 65, useNativeDriver: true }),
         Animated.timing(reorderBackdrop, { toValue: 1, duration: 280, useNativeDriver: true }),
@@ -147,12 +143,12 @@ const MyOrdersScreen = ({ navigation }: any) => {
 
   const filteredOrders =
     activeTab === 'All'
-      ? ORDERS
+      ? orders
       : activeTab === 'Ongoing'
-        ? ORDERS.filter((o) => o.status === 'On the way' || o.status === 'Processing')
+        ? orders.filter((o) => o.status === 'On the way' || o.status === 'Processing')
         : activeTab === 'Completed'
-          ? ORDERS.filter((o) => o.status === 'Delivered')
-          : ORDERS.filter((o) => o.status === 'Cancelled');
+          ? orders.filter((o) => o.status === 'Delivered')
+          : orders.filter((o) => o.status === 'Cancelled');
 
   const getStatusIcon = (status: string) => {
     if (status === 'Delivered') return 'check-circle';
@@ -166,14 +162,62 @@ const MyOrdersScreen = ({ navigation }: any) => {
     setShowRateSheet(true);
   };
 
-  const openReorderSheet = (order: any) => {
+  const openReorderSheet = async (order: any) => {
     setSelectedOrder(order);
+    setReorderStore(null);
+    setReorderItems(DEFAULT_REORDER_ITEMS.map((i) => ({ ...i })));
     setShowReorderSheet(true);
+
+    const targetOrderId = order?.orderId;
+    if (!isCustomer || !targetOrderId) {
+      return;
+    }
+
+    try {
+      const preview = await ordersApi.getReorderPreview(targetOrderId);
+      setReorderStore(preview.store ?? null);
+      const mappedLines = (preview.lines || []).map((line) => ({
+        id: line.productId,
+        name: line.name,
+        size: line.unit || '1 unit',
+        qty: line.available ? Math.max(0, line.addableQty) : 0,
+        price: formatPaiseToRupees(line.product?.price ?? 0),
+        image: resolveOrderItemImage(line.image || line.product?.images?.[0]),
+        store: preview.store ?? undefined,
+      }));
+      if (mappedLines.length > 0) {
+        setReorderItems(mappedLines);
+      }
+    } catch (error) {
+      const msg = error instanceof ApiError ? error.message : 'Unable to load reorder items';
+      showToast(msg, 'error');
+    }
   };
 
-  const submitRating = () => {
-    console.log('Rated:', selectedOrder?.id, rating, review);
-    setShowRateSheet(false);
+  const submitRating = async () => {
+    if (rating <= 0) {
+      showToast('Please select a rating first', 'info');
+      return;
+    }
+    const targetOrderId = selectedOrder?.orderId;
+    if (!isCustomer || !targetOrderId) {
+      setShowRateSheet(false);
+      return;
+    }
+    setSubmittingRating(true);
+    try {
+      await ordersApi.rateOrder(targetOrderId, {
+        storeRating: rating,
+        comment: review.trim() || undefined,
+      });
+      showToast('Thanks for rating your order!', 'success');
+      setShowRateSheet(false);
+    } catch (error) {
+      const msg = error instanceof ApiError ? error.message : 'Could not submit rating';
+      showToast(msg, 'error');
+    } finally {
+      setSubmittingRating(false);
+    }
   };
 
   const updateQty = (id: string, delta: number) => {
@@ -194,6 +238,10 @@ const MyOrdersScreen = ({ navigation }: any) => {
 
   const confirmReorder = () => {
     const itemsToAdd = reorderItems.filter((i) => i.qty > 0);
+    if (itemsToAdd.length === 0) {
+      showToast('Select at least 1 item to reorder', 'info');
+      return;
+    }
     addProducts(itemsToAdd.flatMap((item) =>
       Array.from({ length: item.qty }, () => ({
         id: item.id,
@@ -201,6 +249,7 @@ const MyOrdersScreen = ({ navigation }: any) => {
         size: item.size,
         price: item.price,
         image: item.image,
+        store: item.store ?? reorderStore ?? undefined,
       })),
     ));
     setShowReorderSheet(false);
@@ -254,7 +303,9 @@ const MyOrdersScreen = ({ navigation }: any) => {
 
       {/* Orders List */}
       <Animated.View style={{ flex: 1, opacity: listAnim }}>
-        {filteredOrders.length === 0 ? (
+        {loading && orders.length === 0 ? (
+          <OrderListSkeleton count={4} />
+        ) : filteredOrders.length === 0 ? (
           <View style={styles.emptyContainer}>
             <View style={styles.emptyIconWrapper}>
               <Icon name="package" size={42} color="#258B3E" />
@@ -268,18 +319,15 @@ const MyOrdersScreen = ({ navigation }: any) => {
         ) : (
           <FlatList
             data={filteredOrders}
-            keyExtractor={(item) => item.id}
+            keyExtractor={(item) => item.orderId || item.id}
             showsVerticalScrollIndicator={false}
+            refreshControl={
+              <RefreshControl refreshing={refreshing} onRefresh={() => loadOrders(true)} colors={['#258B3E']} tintColor="#258B3E" />
+            }
             contentContainerStyle={[styles.listContent, { paddingBottom: insets.bottom + 24 }]}
             renderItem={({ item, index }) => {
-              const anim = itemAnims[index] || new Animated.Value(1);
               return (
-                <Animated.View
-                  style={{
-                    opacity: anim,
-                    transform: [{ translateY: anim.interpolate({ inputRange: [0, 1], outputRange: [24, 0] }) }],
-                  }}
-                >
+                <AnimatedCardEntrance index={index}>
                   <TouchableOpacity
                     style={styles.orderCard}
                     activeOpacity={0.85}
@@ -330,7 +378,7 @@ const MyOrdersScreen = ({ navigation }: any) => {
                       )}
                     </View>
                   </TouchableOpacity>
-                </Animated.View>
+                </AnimatedCardEntrance>
               );
             }}
           />
@@ -339,6 +387,10 @@ const MyOrdersScreen = ({ navigation }: any) => {
 
       {/* ==================== RATE ORDER SHEET ==================== */}
       <Modal transparent visible={showRateSheet} animationType="none" statusBarTranslucent>
+        <KeyboardAvoidingView
+          style={{ flex: 1 }}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
         <View style={styles.sheetContainer}>
           <TouchableWithoutFeedback onPress={() => setShowRateSheet(false)}>
             <Animated.View style={[styles.sheetBackdrop, { opacity: rateBackdrop.interpolate({ inputRange: [0, 1], outputRange: [0, 0.5] }) }]} />
@@ -362,11 +414,19 @@ const MyOrdersScreen = ({ navigation }: any) => {
               value={review}
               onChangeText={setReview}
             />
-            <TouchableOpacity style={[styles.submitBtn, rating === 0 && styles.submitBtnDisabled]} disabled={rating === 0} activeOpacity={0.85} onPress={submitRating}>
-              <LocalizedText style={styles.submitBtnText}>Submit Rating</LocalizedText>
+            <TouchableOpacity
+              style={[styles.submitBtn, (rating === 0 || submittingRating) && styles.submitBtnDisabled]}
+              disabled={rating === 0 || submittingRating}
+              activeOpacity={0.85}
+              onPress={submitRating}
+            >
+              <LocalizedText style={styles.submitBtnText}>
+                {submittingRating ? 'Submitting...' : 'Submit Rating'}
+              </LocalizedText>
             </TouchableOpacity>
           </Animated.View>
         </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* ==================== REORDER SHEET ==================== */}

@@ -18,8 +18,6 @@ import EditProfileScreen from '../../features/account/screens/EditProfileScreen'
 import MyOrdersScreen from '../../features/orders/screens/MyOrdersScreen';
 import OrderDetailsScreen from '../../features/orders/screens/OrderDetailsScreen';
 import TrackOrderScreen from '../../features/orders/screens/TrackOrderScreen';
-import PaymentMethodsScreen from '../../features/account/screens/PaymentMethodsScreen';
-import AddPaymentMethodScreen from '../../features/account/screens/AddPaymentMethodScreen';
 import NotificationsScreen from '../../features/account/screens/NotificationsScreen';
 import HelpScreen from '../../features/support/screens/HelpScreen';
 import LiveChatScreen from '../../features/support/screens/LiveChatScreen';
@@ -40,8 +38,9 @@ const RootNavigation = () => {
     <Stack.Navigator
       screenOptions={{
         headerShown: false,
-        animation: Platform.OS === 'ios' ? 'fade_from_bottom' : 'slide_from_right',
-        animationDuration: 280,
+        animation: Platform.OS === 'ios' ? 'default' : 'slide_from_right',
+        animationDuration: 240,
+        gestureEnabled: true,
         freezeOnBlur: true,
       }}
     >
@@ -71,8 +70,6 @@ const RootNavigation = () => {
       <Stack.Screen name="MyOrdersScreen" component={MyOrdersScreen} />
       <Stack.Screen name="OrderDetailsScreen" component={OrderDetailsScreen} />
       <Stack.Screen name="TrackOrderScreen" component={TrackOrderScreen} />
-      <Stack.Screen name="PaymentMethodsScreen" component={PaymentMethodsScreen} />
-      <Stack.Screen name="AddPaymentMethodScreen" component={AddPaymentMethodScreen} />
       <Stack.Screen name="NotificationsScreen" component={NotificationsScreen} />
       <Stack.Screen name="HelpScreen" component={HelpScreen} />
       <Stack.Screen name="LiveChatScreen" component={LiveChatScreen} />

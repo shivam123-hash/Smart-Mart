@@ -5,8 +5,8 @@
  * @format
  */
 
-import { useRef } from 'react';
-import { Platform, StatusBar } from 'react-native';
+import { useEffect, useRef } from 'react';
+import { BackHandler, Platform, StatusBar } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import {
   createNavigationContainerRef,
@@ -17,8 +17,10 @@ import {
 import RootNavigation from './src/app/navigation/RootNavigation';
 import { LocalizationProvider } from './src/shared/i18n/LocalizationProvider';
 import { CartProvider } from './src/features/cart/context/CartContext';
+import { WishlistProvider } from './src/features/catalog/context/WishlistContext';
 import { BiometricLockProvider } from './src/features/auth/biometrics/BiometricLockProvider';
-import { FeedbackProvider } from './src/shared/components/feedback/FeedbackProvider';
+import { AuthProvider } from './src/features/auth/context/AuthContext';
+import { FeedbackProvider, useFeedback } from './src/shared/components/feedback/FeedbackProvider';
 import { isAuthenticatedNavigation } from './src/features/auth/biometrics/authenticatedNavigation';
 import { useBiometricLock } from './src/features/auth/biometrics/BiometricLockProvider';
 import {
@@ -35,13 +37,17 @@ function App() {
       <StatusBar barStyle="dark-content" />
       <LocalizationProvider>
         <FeedbackProvider>
-          <BiometricLockProvider>
-            <CartProvider>
-              <SharedTransitionProvider>
-                <AppNavigation />
-              </SharedTransitionProvider>
-            </CartProvider>
-          </BiometricLockProvider>
+          <AuthProvider>
+            <BiometricLockProvider>
+              <WishlistProvider>
+                <CartProvider>
+                  <SharedTransitionProvider>
+                    <AppNavigation />
+                  </SharedTransitionProvider>
+                </CartProvider>
+              </WishlistProvider>
+            </BiometricLockProvider>
+          </AuthProvider>
         </FeedbackProvider>
       </LocalizationProvider>
     </SafeAreaProvider>
@@ -49,10 +55,35 @@ function App() {
 }
 
 function AppNavigation() {
-  const { activeItem, hideProduct, showProduct } = useSharedTransition();
+  const { activeItem, isOverlayVisible, hideProduct, showProduct } = useSharedTransition();
   const { setAuthenticated } = useBiometricLock();
+  const { showToast } = useFeedback();
   const overlayReturnRouteKey = useRef<string | null>(null);
   const overlayReturnTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastBackPressRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') {
+      return;
+    }
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (isOverlayVisible) {
+        return true;
+      }
+      if (navigationRef.isReady() && navigationRef.canGoBack()) {
+        navigationRef.goBack();
+        return true;
+      }
+      const now = Date.now();
+      if (now - lastBackPressRef.current < 2000) {
+        return false;
+      }
+      lastBackPressRef.current = now;
+      showToast('Press back again to exit');
+      return true;
+    });
+    return () => sub.remove();
+  }, [isOverlayVisible, showToast]);
 
   const syncAuthenticationState = () => {
     const rootState = navigationRef.getRootState();
@@ -111,7 +142,7 @@ function AppNavigation() {
       </NavigationContainer>
       <SharedTransitionOverlay
         onNavigateToCart={() => pushWithOverlayHidden('CartScreen')}
-        onNavigateToShop={() => pushWithOverlayHidden('ShopDetailsScreen')}
+        onNavigateToShop={(shop) => pushWithOverlayHidden('ShopDetailsScreen', { shop })}
         onNavigateToReviews={(item) =>
           pushWithOverlayHidden('ReviewsScreen', { item })
         }

@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { View, StyleSheet, ScrollView, StatusBar, Animated, Easing, Modal, TouchableWithoutFeedback, Dimensions, Linking, Text as NativeText } from 'react-native';
+import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
+import { View, StyleSheet, ScrollView, StatusBar, Animated, Easing, Modal, TouchableWithoutFeedback, Dimensions, Linking, Text as NativeText, KeyboardAvoidingView, Platform } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -11,6 +12,8 @@ import {
 import { useLocalization } from '../../../shared/i18n/LocalizationProvider';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
 import { useBiometricLock } from '../../auth/biometrics/BiometricLockProvider';
+import { useAuth } from '../../auth/context/AuthContext';
+import { notificationsApi, type NotificationPreferences } from '../services/notificationsApi';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 
@@ -108,6 +111,10 @@ const BottomSheet = ({
 
   return (
     <Modal transparent visible={visible} animationType="none" statusBarTranslucent>
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
       <View style={styles.sheetContainer}>
         <TouchableWithoutFeedback onPress={onClose}>
           <Animated.View
@@ -136,6 +143,7 @@ const BottomSheet = ({
           {children}
         </Animated.View>
       </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 };
@@ -145,7 +153,8 @@ const BottomSheet = ({
 const SettingsScreen = ({ navigation }: any) => {
   const insets = useSafeAreaInsets();
   const { language, setLanguage, t } = useLocalization();
-  const { showDialog } = useFeedback();
+  const { showDialog, showToast } = useFeedback();
+  const { isAuthenticated, deleteAccount } = useAuth();
   const { enabled: biometric, setEnabled: setBiometric } = useBiometricLock();
 
   // Settings state
@@ -155,6 +164,8 @@ const SettingsScreen = ({ navigation }: any) => {
   // Sheets
   const [showLanguage, setShowLanguage] = useState(false);
   const [showDelete, setShowDelete] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // Animations
   const headerAnim = useRef(new Animated.Value(0)).current;
@@ -182,6 +193,35 @@ const SettingsScreen = ({ navigation }: any) => {
     ).start();
   }, []);
 
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let active = true;
+    notificationsApi
+      .getPreferences()
+      .then((prefs) => {
+        if (!active) return;
+        setPushEnabled(Boolean(prefs.push));
+        setOrderUpdates(Boolean(prefs.orderUpdates));
+        setOffersEnabled(Boolean(prefs.offers));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isAuthenticated]);
+
+  const handleTogglePreference = (
+    key: keyof Pick<NotificationPreferences, 'push' | 'orderUpdates' | 'offers'>,
+    value: boolean,
+  ) => {
+    if (key === 'push') setPushEnabled(value);
+    if (key === 'orderUpdates') setOrderUpdates(value);
+    if (key === 'offers') setOffersEnabled(value);
+    if (isAuthenticated) {
+      notificationsApi.updatePreferences({ [key]: value }).catch(() => {});
+    }
+  };
+
   const sectionStyle = (index: number) => ({
     opacity: sectionAnims[index],
     transform: [
@@ -202,9 +242,27 @@ const SettingsScreen = ({ navigation }: any) => {
 
   const openLink = (url: string) => Linking.openURL(url).catch(() => {});
 
-  const handleDeleteAccount = () => {
-    setShowDelete(false);
-    // Call your delete-account API here, then reset navigation to the auth stack.
+  const handleDeleteAccount = async () => {
+    if (!deletePassword) {
+      showDialog('Password required', 'Enter your current password to confirm account deletion.');
+      return;
+    }
+
+    setIsDeleting(true);
+    try {
+      await deleteAccount(deletePassword);
+      setShowDelete(false);
+      setDeletePassword('');
+      navigation.reset({ index: 0, routes: [{ name: 'LoginScreen' }] });
+      showToast('Your account has been deleted.', 'success');
+    } catch (error) {
+      showDialog(
+        'Unable to delete account',
+        error instanceof Error ? error.message : 'Please try again.',
+      );
+    } finally {
+      setIsDeleting(false);
+    }
   };
 
   /* ---- row builders ---- */
@@ -321,7 +379,7 @@ const SettingsScreen = ({ navigation }: any) => {
               'Push Notifications',
               'Allow alerts on this device',
               pushEnabled,
-              setPushEnabled
+              (val) => handleTogglePreference('push', val)
             )}
             {renderToggleRow(
               'package',
@@ -329,7 +387,7 @@ const SettingsScreen = ({ navigation }: any) => {
               'Order Updates',
               'Status, delivery and refunds',
               orderUpdates,
-              setOrderUpdates
+              (val) => handleTogglePreference('orderUpdates', val)
             )}
             {renderToggleRow(
               'tag',
@@ -337,7 +395,7 @@ const SettingsScreen = ({ navigation }: any) => {
               'Offers & Promotions',
               'Deals and discount codes',
               offersEnabled,
-              setOffersEnabled,
+              (val) => handleTogglePreference('offers', val),
               true
             )}
           </View>
@@ -425,28 +483,53 @@ const SettingsScreen = ({ navigation }: any) => {
       </BottomSheet>
 
       {/* ==================== DELETE ACCOUNT SHEET ==================== */}
-      <BottomSheet visible={showDelete} onClose={() => setShowDelete(false)}>
+      <BottomSheet
+        visible={showDelete}
+        onClose={() => {
+          setShowDelete(false);
+          setDeletePassword('');
+        }}
+      >
         <View style={styles.deleteIconWrapper}>
           <Icon name="trash-2" size={28} color="#ff4d4f" />
         </View>
         <LocalizedText style={styles.sheetTitleCenter}>Delete Account?</LocalizedText>
         <LocalizedText style={styles.sheetTextCenter}>
-          This will permanently remove your profile, saved addresses and order history. This
-          cannot be undone.
+          Your profile and saved data will be removed. Required order and payment records are
+          retained with identifying details removed. Active orders must be completed or cancelled
+          first. This cannot be undone.
         </LocalizedText>
+        <LocalizedTextInput
+          style={styles.deletePassword}
+          placeholder="Current password"
+          value={deletePassword}
+          onChangeText={setDeletePassword}
+          secureTextEntry
+          autoCapitalize="none"
+          autoCorrect={false}
+          editable={!isDeleting}
+          accessibilityLabel="Current password"
+        />
 
         <TouchableOpacity
-          style={styles.deleteConfirmBtn}
+          style={[styles.deleteConfirmBtn, isDeleting && styles.deleteConfirmBtnDisabled]}
           activeOpacity={0.85}
           onPress={handleDeleteAccount}
+          disabled={isDeleting}
         >
-          <LocalizedText style={styles.deleteConfirmBtnText}>Yes, Delete</LocalizedText>
+          <LocalizedText style={styles.deleteConfirmBtnText}>
+            {isDeleting ? 'Deleting...' : 'Yes, Delete'}
+          </LocalizedText>
         </TouchableOpacity>
 
         <TouchableOpacity
           style={styles.sheetCancelBtn}
           activeOpacity={0.8}
-          onPress={() => setShowDelete(false)}
+          onPress={() => {
+            setShowDelete(false);
+            setDeletePassword('');
+          }}
+          disabled={isDeleting}
         >
           <LocalizedText style={styles.sheetCancelBtnText}>Cancel</LocalizedText>
         </TouchableOpacity>
@@ -701,7 +784,18 @@ const styles = StyleSheet.create({
     color: '#7a7a7a',
     textAlign: 'center',
     lineHeight: 22,
-    marginBottom: 28,
+    marginBottom: 16,
+  },
+  deletePassword: {
+    height: 50,
+    borderWidth: 1,
+    borderColor: '#dedede',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    marginBottom: 18,
+    color: '#222222',
+    fontSize: 14,
+    fontFamily: 'Poppins-Regular',
   },
   deleteConfirmBtn: {
     backgroundColor: '#ff4d4f',
@@ -710,6 +804,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     marginBottom: 12,
+  },
+  deleteConfirmBtnDisabled: {
+    opacity: 0.6,
   },
   deleteConfirmBtnText: {
     fontSize: 16,

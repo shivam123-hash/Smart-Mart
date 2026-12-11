@@ -1,42 +1,66 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import { Animated, Easing, Image, Platform, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SharedProductCard } from '../../../shared/components/sharedTransition';
-import { SHOP_REVIEWS } from '../data/productReviews';
-
-const SHOP_PRODUCTS = [
-  {
-    id: '1',
-    name: 'Fortune Soyabean Refined Oil',
-    size: '5 L',
-    price: '₹10',
-    originalPrice: '₹12',
-    image: 'https://cdn-icons-png.flaticon.com/512/2553/2553609.png',
-  },
-  {
-    id: '2',
-    name: 'Fortune Rice Bran Refined Oil',
-    size: '5 L',
-    price: '₹15',
-    originalPrice: '₹18',
-    image: 'https://cdn-icons-png.flaticon.com/512/2553/2553609.png',
-  },
-];
+import { ProductGridSkeleton } from '../../../shared/components/ShimmerSkeleton';
+import { useCart } from '../../cart/context/CartContext';
+import { formatPaiseToRupees, homeApi } from '../../home/services/homeApi';
+import { resolveProductImages } from '../services/productDetailApi';
 
 const ShopDetailsScreen = ({ navigation, route }: any) => {
   const insets = useSafeAreaInsets();
+  const { itemCount } = useCart();
   const shop = route?.params?.shop ?? {};
-  const shopName = shop.name ?? 'Green Valley Organic Mart';
-  const address = shop.address ?? 'Delaware · 1.2 km away';
-  const averageRating =
-    SHOP_REVIEWS.reduce((total, review) => total + review.rating, 0) /
-    SHOP_REVIEWS.length;
-  
+  const shopName = shop.storeName ?? shop.name ?? 'Local Store';
+  const address = shop.city
+    ? `${shop.city}${shop.distanceKm != null ? ` · ${shop.distanceKm.toFixed(1)} km away` : ''}`
+    : shop.address ?? 'Local Store';
+  const averageRating = typeof shop.rating === 'number' ? shop.rating : 0;
+  const isOpen = shop.isOpen !== false;
+  const [shopProducts, setShopProducts] = useState<any[]>([]);
+  const [loadingProducts, setLoadingProducts] = useState(true);
+  const shopReviews: any[] = Array.isArray(shop.reviews) ? shop.reviews : [];
+
+  useEffect(() => {
+    let active = true;
+    setLoadingProducts(true);
+    homeApi
+      .getMarketProducts(50)
+      .then((res) => {
+        if (!active) return;
+        const rows = (res.data || []).filter((p) =>
+          shop.id ? p.store?.id === shop.id : true,
+        );
+        const mapped = rows.map((p) => {
+          const images = resolveProductImages(p.images);
+          return {
+            id: p.id,
+            name: p.name,
+            size: p.unit,
+            price: formatPaiseToRupees(p.price),
+            originalPrice: formatPaiseToRupees(p.mrp),
+            discountPct: p.discountPct,
+            image: images[0],
+            images,
+            store: p.store,
+          };
+        });
+        setShopProducts(mapped);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingProducts(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [shop.id]);
+
   const entranceAnims = useRef(
-    Array.from({ length: SHOP_PRODUCTS.length + 5 }, () => new Animated.Value(0)),
+    Array.from({ length: 12 }, () => new Animated.Value(0)),
   ).current;
   useEffect(() => {
     entranceAnims.forEach((anim) => anim.setValue(0));
@@ -89,9 +113,9 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
   const openShopReviews = () => {
     navigation.push('ReviewsScreen', {
       item: {
-        id: shop.id ?? 'green-valley-organic-mart',
+        id: shop.id ?? '',
         name: shopName,
-        reviews: SHOP_REVIEWS,
+        reviews: shopReviews,
       },
     });
   };
@@ -117,9 +141,11 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
           accessibilityLabel="Open cart"
         >
           <Icon name="shopping-bag" size={20} color="#1a1a1a" />
-          <View style={styles.cartBadge}>
-            <LocalizedText style={styles.cartBadgeText}>2</LocalizedText>
-          </View>
+          {itemCount > 0 && (
+            <View style={styles.cartBadge}>
+              <LocalizedText style={styles.cartBadgeText}>{itemCount}</LocalizedText>
+            </View>
+          )}
         </TouchableOpacity>
       </Animated.View>
 
@@ -139,11 +165,13 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
           <View style={styles.ratingRow}>
             <Icon name="star" size={17} color="#1A632C" />
             <LocalizedText style={styles.ratingText}>{averageRating.toFixed(1)}</LocalizedText>
-            <LocalizedText style={styles.ratingCaption}>· {SHOP_REVIEWS.length} reviews</LocalizedText>
+            <LocalizedText style={styles.ratingCaption}>· {shopReviews.length} reviews</LocalizedText>
           </View>
           <View style={styles.openBadge}>
-            <View style={styles.openDot} />
-            <LocalizedText style={styles.openText}>Open · Closes at 10:00 PM</LocalizedText>
+            <View style={[styles.openDot, !isOpen && { backgroundColor: '#dc2626' }]} />
+            <LocalizedText style={styles.openText}>
+              {isOpen ? 'Open for delivery' : 'Currently closed'}
+            </LocalizedText>
           </View>
         </Animated.View>
 
@@ -181,7 +209,10 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
               <LocalizedText style={styles.seeAllReviews}>See all</LocalizedText>
             </TouchableOpacity>
           </View>
-          {SHOP_REVIEWS.slice(0, 3).map((review) => (
+          {shopReviews.length === 0 ? (
+            <LocalizedText style={styles.reviewText}>No store reviews yet.</LocalizedText>
+          ) : (
+            shopReviews.slice(0, 3).map((review) => (
             <View key={review.id} style={styles.reviewCard}>
               <View style={styles.reviewHeader}>
                 <View style={styles.reviewerInfo}>
@@ -210,9 +241,9 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
                 ))}
               </View>
               <LocalizedText style={styles.reviewText}>{review.text}</LocalizedText>
-              {review.images.length > 0 && (
+              {review.images?.length > 0 && (
                 <View style={styles.reviewPhotos}>
-                  {review.images.slice(0, 2).map((image, index) => (
+                  {review.images.slice(0, 2).map((image: string, index: number) => (
                     <Image
                       key={`${review.id}-photo-${index}`}
                       source={{ uri: image }}
@@ -222,31 +253,45 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
                 </View>
               )}
             </View>
-          ))}
-          <TouchableOpacity
-            style={styles.allReviewsButton}
-            onPress={openShopReviews}
-            activeOpacity={0.75}
-            accessibilityRole="button"
-          >
-            <LocalizedText style={styles.allReviewsButtonText}>
-              See all {SHOP_REVIEWS.length} reviews
-            </LocalizedText>
-            <Icon name="arrow-right" size={16} color="#258B3E" />
-          </TouchableOpacity>
+          ))
+          )}
+          {shopReviews.length > 0 && (
+            <TouchableOpacity
+              style={styles.allReviewsButton}
+              onPress={openShopReviews}
+              activeOpacity={0.75}
+              accessibilityRole="button"
+            >
+              <LocalizedText style={styles.allReviewsButtonText}>
+                See all {shopReviews.length} reviews
+              </LocalizedText>
+              <Icon name="arrow-right" size={16} color="#258B3E" />
+            </TouchableOpacity>
+          )}
         </Animated.View>
 
         <Animated.View style={[styles.productsHeader, entranceStyle(entranceAnims[4])]}>
           <LocalizedText style={styles.sectionTitle}>Popular products</LocalizedText>
-          <LocalizedText style={styles.productCount}>{SHOP_PRODUCTS.length} items</LocalizedText>
+          <LocalizedText style={styles.productCount}>{shopProducts.length} items</LocalizedText>
         </Animated.View>
+        {loadingProducts && shopProducts.length === 0 ? (
+          <ProductGridSkeleton count={4} />
+        ) : shopProducts.length === 0 ? (
+          <View style={styles.emptyProductsCard}>
+            <Icon name="package" size={24} color="#258B3E" />
+            <LocalizedText style={styles.emptyProductsTitle}>No products found</LocalizedText>
+            <LocalizedText style={styles.emptyProductsSubtitle}>
+              This store hasn’t listed any items right now. Check back soon.
+            </LocalizedText>
+          </View>
+        ) : (
         <View style={styles.productsGrid}>
-          {SHOP_PRODUCTS.map((product, index) => (
+          {shopProducts.map((product, index) => (
             <Animated.View
               key={product.id}
               style={[
                 styles.productCardWrapper,
-                entranceStyle(entranceAnims[index + 5]),
+                entranceStyle(entranceAnims[index + 5] || entranceAnims[4]),
               ]}
             >
               <SharedProductCard
@@ -256,6 +301,7 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
             </Animated.View>
           ))}
         </View>
+        )}
       </ScrollView>
     </View>
   );
@@ -565,6 +611,30 @@ const styles = StyleSheet.create({
   productCard: {
     width: '100%',
     marginRight: 0,
+  },
+  emptyProductsCard: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 28,
+    paddingHorizontal: 20,
+    borderRadius: 16,
+    backgroundColor: '#f6faf7',
+    borderWidth: 1,
+    borderColor: '#e4efe7',
+    marginTop: 4,
+  },
+  emptyProductsTitle: {
+    marginTop: 10,
+    fontSize: 15,
+    fontFamily: 'Poppins-SemiBold',
+    color: '#1a1a1a',
+  },
+  emptyProductsSubtitle: {
+    marginTop: 4,
+    fontSize: 13,
+    fontFamily: 'Poppins-Regular',
+    color: '#6b7280',
+    textAlign: 'center',
   },
 });
 

@@ -1,22 +1,44 @@
 import React, { useEffect, useRef, useState } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { Animated, Easing, Linking, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
+import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
+import { Animated, Easing, KeyboardAvoidingView, Linking, Modal, Platform, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalization } from '../../../shared/i18n/LocalizationProvider';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
+import { ApiError } from '../../../shared/api/apiClient';
+import { deliveryApi } from '../services/deliveryApi';
 
 interface DeliveryOrder {
   orderId: string;
+  backendOrderId?: string;
+  rawStatus?: string;
   customer: string;
+  customerPhone?: string;
   pickup: string;
   dropoff: string;
   distance: string;
   eta: string;
   earning: string;
+  items?: {
+    name: string;
+    qty: number;
+    unit: string;
+    image: string | null;
+  }[];
+  codAmountPaise?: number;
   status: 'Active' | 'Completed';
   time: string;
+}
+
+function stageFromRawStatus(rawStatus?: string, fallbackStatus?: 'Active' | 'Completed'): number {
+  const s = (rawStatus || '').toLowerCase();
+  if (s === 'delivered') return 3;
+  if (s === 'out_for_delivery') return 2;
+  if (s === 'picked_up') return 1;
+  if (s === 'assigned') return 0;
+  return fallbackStatus === 'Completed' ? 3 : 0;
 }
 
 const ORDER_STAGES = [
@@ -42,12 +64,7 @@ const ORDER_STAGES = [
   },
 ] as const;
 
-const ORDER_ITEMS = [
-  { name: 'Fresh grocery order', description: '6 items · 2 bags' },
-  { name: 'Delivery instruction', description: 'Leave at the front door' },
-];
-
-const CUSTOMER_PHONE = '+12025550147';
+// Order items come from route.params.order.items when available.
 
 const DeliveryOrderDetailsScreen = ({
   navigation,
@@ -58,11 +75,14 @@ const DeliveryOrderDetailsScreen = ({
 }) => {
   const insets = useSafeAreaInsets();
   const { t } = useLocalization();
-  const { showDialog } = useFeedback();
+  const { showDialog, showToast } = useFeedback();
   const order = route.params?.order;
   const [currentStage, setCurrentStage] = useState(
-    order?.status === 'Completed' ? ORDER_STAGES.length - 1 : 0,
+    stageFromRawStatus(order?.rawStatus, order?.status),
   );
+  const [updatingStage, setUpdatingStage] = useState(false);
+  const [showOtpModal, setShowOtpModal] = useState(false);
+  const [deliveryOtp, setDeliveryOtp] = useState('');
   const headerAnim = useRef(new Animated.Value(0)).current;
   const summaryAnim = useRef(new Animated.Value(0)).current;
   const routeAnim = useRef(new Animated.Value(0)).current;
@@ -169,9 +189,72 @@ const DeliveryOrderDetailsScreen = ({
     );
   }
 
-  const advanceStage = () => {
-    if (currentStage < ORDER_STAGES.length - 1) {
+  const advanceStage = async () => {
+    if (currentStage >= ORDER_STAGES.length - 1 || updatingStage) {
+      return;
+    }
+    const backendId = order?.backendOrderId;
+    if (!backendId) {
       setCurrentStage((stage) => stage + 1);
+      return;
+    }
+
+    if (currentStage === 2) {
+      setDeliveryOtp('');
+      setShowOtpModal(true);
+      return;
+    }
+
+    setUpdatingStage(true);
+    try {
+      const updated =
+        currentStage === 0
+          ? await deliveryApi.markPickedUp(backendId)
+          : await deliveryApi.markOutForDelivery(backendId);
+      setCurrentStage(stageFromRawStatus(updated.status, 'Active'));
+      showToast('Delivery status updated', 'success');
+    } catch (error) {
+      const msg = error instanceof ApiError ? error.message : 'Unable to update status';
+      showDialog('Status update failed', msg);
+    } finally {
+      setUpdatingStage(false);
+    }
+  };
+
+  const submitDeliveryOtp = async () => {
+    const backendId = order?.backendOrderId;
+    const trimmed = deliveryOtp.trim();
+    if (!backendId || trimmed.length < 4 || updatingStage) {
+      showToast('Enter the 4-digit customer OTP', 'info');
+      return;
+    }
+    setUpdatingStage(true);
+    try {
+      const updated = await deliveryApi.deliverOrder(backendId, trimmed);
+      setShowOtpModal(false);
+      setCurrentStage(stageFromRawStatus(updated.status, 'Completed'));
+      showToast('Order marked as delivered!', 'success');
+    } catch (error) {
+      const msg = error instanceof ApiError ? error.message : 'Invalid OTP';
+      showDialog('Verification failed', msg);
+    } finally {
+      setUpdatingStage(false);
+    }
+  };
+
+  const handleFailDelivery = async () => {
+    const backendId = order?.backendOrderId;
+    if (!backendId || updatingStage) return;
+    setUpdatingStage(true);
+    try {
+      await deliveryApi.failOrder(backendId, 'Customer unreachable');
+      showToast('Delivery marked as failed', 'info');
+      navigation.goBack();
+    } catch (error) {
+      const msg = error instanceof ApiError ? error.message : 'Unable to mark failed';
+      showDialog('Action failed', msg);
+    } finally {
+      setUpdatingStage(false);
     }
   };
 
@@ -200,7 +283,10 @@ const DeliveryOrderDetailsScreen = ({
   return (
     <View style={styles.safeArea}>
       <StatusBar barStyle="light-content" />
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={[styles.content, { paddingBottom: Math.max(insets.bottom + 20, 26) }]}
+        showsVerticalScrollIndicator={false}
+      >
         <Animated.View
           style={[
             styles.hero,
@@ -465,7 +551,9 @@ const DeliveryOrderDetailsScreen = ({
           <View style={styles.customerInfo}>
             <View style={styles.customerIdentity}>
               <LocalizedText style={styles.customerName}>{order.customer}</LocalizedText>
-              <LocalizedText style={styles.customerPhone}>+1 (202) 555-0147</LocalizedText>
+              <LocalizedText style={styles.customerPhone}>
+                {order.customerPhone || 'Phone unavailable'}
+              </LocalizedText>
             </View>
             <View style={styles.contactButtons}>
               <TouchableOpacity
@@ -473,7 +561,13 @@ const DeliveryOrderDetailsScreen = ({
                 accessibilityLabel="Call customer"
                 style={styles.contactButton}
                 activeOpacity={0.8}
-                onPress={() => openContactApp(`tel:${CUSTOMER_PHONE}`, 'Phone app')}
+                onPress={() => {
+                  if (!order.customerPhone) {
+                    showToast('Customer phone unavailable', 'info');
+                    return;
+                  }
+                  openContactApp(`tel:${order.customerPhone}`, 'Phone app');
+                }}
               >
                 <Icon name="phone" size={15} color="#258B3E" />
               </TouchableOpacity>
@@ -482,16 +576,26 @@ const DeliveryOrderDetailsScreen = ({
                 accessibilityLabel="Message customer"
                 style={styles.contactButton}
                 activeOpacity={0.8}
-                onPress={() => openContactApp(`sms:${CUSTOMER_PHONE}`, 'Messaging app')}
+                onPress={() => {
+                  if (!order.customerPhone) {
+                    showToast('Customer phone unavailable', 'info');
+                    return;
+                  }
+                  openContactApp(`sms:${order.customerPhone}`, 'Messaging app');
+                }}
               >
                 <Icon name="message-circle" size={15} color="#258B3E" />
               </TouchableOpacity>
             </View>
           </View>
-          <View style={styles.instructionsBox}>
-            <Icon name="info" size={14} color="#c08a26" />
-            <LocalizedText style={styles.instructionsText}>Leave the order at the front door.</LocalizedText>
-          </View>
+          {order.codAmountPaise ? (
+            <View style={styles.instructionsBox}>
+              <Icon name="info" size={14} color="#c08a26" />
+              <LocalizedText style={styles.instructionsText}>
+                {`Collect Cash on Delivery: ₹${(order.codAmountPaise / 100).toFixed(2)}`}
+              </LocalizedText>
+            </View>
+          ) : null}
         </Animated.View>
 
         <Animated.View
@@ -514,20 +618,38 @@ const DeliveryOrderDetailsScreen = ({
               <LocalizedText style={styles.sectionSubtitle}>What you’re delivering</LocalizedText>
             </View>
             <View style={styles.itemsBadge}>
-              <LocalizedText style={styles.itemsBadgeText}>6 ITEMS</LocalizedText>
+              <LocalizedText style={styles.itemsBadgeText}>
+                {`${(order.items ?? []).reduce((sum, i) => sum + (i.qty || 1), 0)} ITEMS`}
+              </LocalizedText>
             </View>
           </View>
-          {ORDER_ITEMS.map((item, index) => (
-            <View key={item.name} style={[styles.itemRow, index > 0 && styles.itemRowBorder]}>
+          {(order.items ?? []).length === 0 ? (
+            <View style={styles.itemRow}>
               <View style={styles.itemIcon}>
-                <Icon name={index === 0 ? 'shopping-bag' : 'clipboard'} size={15} color="#258B3E" />
+                <Icon name="shopping-bag" size={15} color="#258B3E" />
               </View>
               <View style={styles.itemCopy}>
-                <LocalizedText style={styles.itemTitle}>{item.name}</LocalizedText>
-                <LocalizedText style={styles.itemDescription}>{item.description}</LocalizedText>
+                <LocalizedText style={styles.itemTitle}>Order items</LocalizedText>
+                <LocalizedText style={styles.itemDescription}>
+                  Itemized list is shown for active deliveries
+                </LocalizedText>
               </View>
             </View>
-          ))}
+          ) : (
+            (order.items ?? []).map((item, index) => (
+              <View key={`${item.name}-${index}`} style={[styles.itemRow, index > 0 && styles.itemRowBorder]}>
+                <View style={styles.itemIcon}>
+                  <Icon name="shopping-bag" size={15} color="#258B3E" />
+                </View>
+                <View style={styles.itemCopy}>
+                  <LocalizedText style={styles.itemTitle}>{item.name}</LocalizedText>
+                  <LocalizedText style={styles.itemDescription}>
+                    {`${item.qty} × ${item.unit || 'unit'}`}
+                  </LocalizedText>
+                </View>
+              </View>
+            ))
+          )}
           <View style={styles.earningRow}>
             <LocalizedText style={styles.earningRowLabel}>Your delivery earning</LocalizedText>
             <LocalizedText style={styles.earningRowAmount}>{order.earning}</LocalizedText>
@@ -551,13 +673,15 @@ const DeliveryOrderDetailsScreen = ({
           <View style={styles.statusNote}>
             <Icon name="info" size={13} color="#74839a" />
             <LocalizedText style={styles.statusNoteText}>
-              Status updates are not saved when you leave this screen.
+              {order?.backendOrderId
+                ? 'Live delivery updates are synced with SmartMartKart.'
+                : 'Demo preview mode: sign in as a delivery partner to sync live.'}
             </LocalizedText>
           </View>
           <TouchableOpacity
             accessibilityRole="button"
-            accessibilityState={{ disabled: isCompleted }}
-            disabled={isCompleted}
+            accessibilityState={{ disabled: isCompleted || updatingStage }}
+            disabled={isCompleted || updatingStage}
             onPress={advanceStage}
             onPressIn={() =>
               Animated.spring(actionScale, {
@@ -584,8 +708,94 @@ const DeliveryOrderDetailsScreen = ({
             <LocalizedText style={styles.primaryActionText}>{primaryAction}</LocalizedText>
             {!isCompleted && <Icon name="arrow-right" size={16} color="#ffffff" />}
           </TouchableOpacity>
+          {order.backendOrderId && currentStage < ORDER_STAGES.length - 1 ? (
+            <TouchableOpacity
+              accessibilityRole="button"
+              activeOpacity={0.8}
+              onPress={handleFailDelivery}
+              style={{ alignItems: 'center', paddingVertical: 12, marginTop: 4 }}
+            >
+              <LocalizedText style={{ color: '#dc2626', fontSize: 13, fontWeight: '600' }}>
+                Report failed delivery
+              </LocalizedText>
+            </TouchableOpacity>
+          ) : null}
         </Animated.View>
       </ScrollView>
+
+      <Modal
+        transparent
+        visible={showOtpModal}
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => setShowOtpModal(false)}
+      >
+        <KeyboardAvoidingView
+          style={{ flex: 1 }}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 24 }}>
+          <View style={{ backgroundColor: '#ffffff', borderRadius: 20, padding: 20 }}>
+            <LocalizedText style={{ fontSize: 17, fontWeight: '700', color: '#1a1a1a' }}>
+              Customer Delivery OTP
+            </LocalizedText>
+            <LocalizedText style={{ fontSize: 13, color: '#6b7280', marginTop: 6 }}>
+              Ask the customer for their 4 to 6-digit delivery OTP to complete this order.
+            </LocalizedText>
+            <LocalizedTextInput
+              style={{
+                borderWidth: 1,
+                borderColor: '#d1d5db',
+                borderRadius: 12,
+                paddingHorizontal: 14,
+                paddingVertical: 12,
+                fontSize: 18,
+                letterSpacing: 6,
+                textAlign: 'center',
+                marginTop: 16,
+                color: '#1a1a1a',
+              }}
+              keyboardType="number-pad"
+              maxLength={6}
+              placeholder="0000"
+              placeholderTextColor="#9ca3af"
+              value={deliveryOtp}
+              onChangeText={setDeliveryOtp}
+            />
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
+              <TouchableOpacity
+                style={{
+                  flex: 1,
+                  paddingVertical: 12,
+                  borderRadius: 12,
+                  borderWidth: 1,
+                  borderColor: '#d1d5db',
+                  alignItems: 'center',
+                }}
+                onPress={() => setShowOtpModal(false)}
+              >
+                <LocalizedText style={{ color: '#4b5563', fontWeight: '600' }}>Cancel</LocalizedText>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={{
+                  flex: 1,
+                  paddingVertical: 12,
+                  borderRadius: 12,
+                  backgroundColor: '#258B3E',
+                  alignItems: 'center',
+                }}
+                disabled={updatingStage}
+                onPress={submitDeliveryOtp}
+              >
+                <LocalizedText style={{ color: '#ffffff', fontWeight: '700' }}>
+                  {updatingStage ? 'Verifying...' : 'Confirm'}
+                </LocalizedText>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </View>
   );
 };

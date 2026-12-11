@@ -1,0 +1,402 @@
+import { apiClient, ApiError } from '../../../shared/api/apiClient';
+
+export interface LatLngDto {
+  lat: number;
+  lng: number;
+}
+
+export interface RiderTodayStats {
+  deliveries: number;
+  earningsPaise: number;
+  onlineMinutes: number;
+}
+
+export interface DeliveryRiderProfile {
+  partnerId: string;
+  userId: string;
+  name: string;
+  phone: string;
+  vendorId: string | null;
+  vehicleType: string;
+  status: string;
+  isOnline: boolean;
+  isAvailable: boolean;
+  rating: number;
+  completedCount: number;
+  activeOrderId: string | null;
+  currentLocation: LatLngDto | null;
+  locationAt: string | null;
+  socketConnected: boolean;
+  today: RiderTodayStats;
+}
+
+export interface Waypoint {
+  label: string;
+  address: string;
+  lat: number | null;
+  lng: number | null;
+}
+
+export interface DeliveryOffer {
+  id: string;
+  orderId: string;
+  orderNo: string;
+  attemptNo: number;
+  offeredAt: string;
+  expiresAt: string;
+  expiresInMs: number;
+  pickup: Waypoint;
+  drop: Waypoint;
+  distanceKm: number | null;
+  itemCount: number;
+  codAmountPaise: number;
+  payoutPaise: number;
+}
+
+export interface ActiveDeliveryOrderDetail {
+  orderId: string;
+  orderNo: string;
+  status: string;
+  assignmentId: string | null;
+  placedAt: string;
+  pickup: Waypoint;
+  drop: Waypoint;
+  customerName: string | null;
+  customerPhone: string;
+  items: {
+    name: string;
+    qty: number;
+    unit: string;
+    image: string | null;
+  }[];
+  itemCount: number;
+  payment: {
+    method: string;
+    status: string;
+    codAmountPaise: number;
+  };
+  distanceKm: number | null;
+  etaMinutes: number | null;
+  payoutPaise: number;
+  otp: {
+    attemptsUsed: number;
+    attemptsRemaining: number;
+    locked: boolean;
+  };
+}
+
+export interface DeliveryHistoryRow {
+  orderId: string;
+  orderNo: string;
+  status: string;
+  deliveredAt: string | null;
+  city: string;
+  pincode: string;
+  distanceKm: number | null;
+  payoutPaise: number;
+  codCollectedPaise: number;
+}
+
+export interface PaginatedDeliveryResponse<T> {
+  data: T[];
+  meta: {
+    page: number;
+    limit: number;
+    total: number;
+    pages: number;
+  };
+}
+
+export interface EarningsDay {
+  date: string;
+  deliveries: number;
+  payoutPaise: number;
+}
+
+export interface EarningsSummary {
+  from: string;
+  to: string;
+  deliveries: number;
+  payoutPaise: number;
+  codCollectedPaise: number;
+  byDay: EarningsDay[];
+}
+
+export interface WalletSummary {
+  balancePaise: number;
+  lifetimeEarnedPaise: number;
+  lifetimeToppedUpPaise: number;
+  lifetimeSpentPaise: number;
+  totalDelivered?: number;
+  lowBalance: boolean;
+  warnThresholdPaise?: number;
+  pickFeeMinPaise: number;
+  pickFeeMaxPaise: number;
+}
+
+export interface WalletLedgerRow {
+  id: string;
+  type: string;
+  amountPaise: number;
+  balanceAfterPaise: number;
+  note: string | null;
+  orderId: string | null;
+  createdAt: string;
+}
+
+export interface RiderKycView {
+  status: string;
+  submittedAt?: string | null;
+  verifiedAt?: string | null;
+  rejectedReason?: string | null;
+  slaDueAt?: string | null;
+  slaRemainingMs?: number | null;
+  slaHours?: number;
+  aadhaarNumberMasked: string | null;
+  panNumberMasked: string | null;
+  drivingLicenceNumberMasked: string | null;
+  vehicleRegistrationNumberMasked: string | null;
+  vehicleRcNumberMasked: string | null;
+  vehicleInsurancePolicyNumberMasked: string | null;
+  vehicleInsuranceExpiresOn: string | null;
+  vehicleInsuranceStatus?: string | null;
+  vehicleInsuranceDaysLeft?: number | null;
+  documents: {
+    kind: string;
+    url: string;
+    uploadedAt?: string;
+  }[];
+  canResubmit?: boolean;
+}
+
+export type KycDocumentKind =
+  | 'aadhaar'
+  | 'pan'
+  | 'driving_licence'
+  | 'selfie'
+  | 'vehicle_rc'
+  | 'vehicle_insurance';
+
+export interface PresignedKycUpload {
+  uploadUrl: string;
+  publicUrl: string;
+  key: string;
+  expiresInSeconds: number;
+}
+export interface VehicleDetailsPayload {
+  vehicleRegistrationNumber: string;
+  vehicleRcNumber: string;
+  vehicleInsurancePolicyNumber: string;
+  vehicleInsuranceExpiresOn: string;
+}
+
+export interface SubmitKycPayload {
+  aadhaarNumber: string;
+  panNumber: string;
+  drivingLicenceNumber: string;
+  vehicle?: VehicleDetailsPayload;
+}
+
+async function withApiLog<T>(label: string, request: Promise<T>): Promise<T> {
+  try {
+    const res = await request;
+    console.log(`[deliveryApi] ${label} ->`, res);
+    return res;
+  } catch (err) {
+    console.warn(`[deliveryApi] ${label} FAILED ->`, err);
+    throw err;
+  }
+}
+
+export function filterOffersWithinRadius(
+  offers: DeliveryOffer[],
+  maxRadiusKm = 10,
+): DeliveryOffer[] {
+  return offers.filter(
+    (offer) => offer.distanceKm == null || offer.distanceKm <= maxRadiusKm,
+  );
+}
+
+export const deliveryApi = {
+  getProfile(): Promise<DeliveryRiderProfile> {
+    return withApiLog('GET /delivery/me', apiClient.get<DeliveryRiderProfile>('/delivery/me'));
+  },
+
+  async setAvailability(
+    isOnline: boolean,
+    isAvailable = isOnline,
+    coords?: LatLngDto | null,
+  ): Promise<DeliveryRiderProfile> {
+    const body: Record<string, unknown> = { isOnline, isAvailable };
+    if (coords && Number.isFinite(coords.lat) && Number.isFinite(coords.lng)) {
+      body.lat = coords.lat;
+      body.lng = coords.lng;
+    }
+    try {
+      return await withApiLog(
+        'PATCH /delivery/availability',
+        apiClient.patch<DeliveryRiderProfile>('/delivery/availability', body),
+      );
+    } catch (error) {
+      if (coords && error instanceof ApiError && error.status === 400) {
+        return withApiLog(
+          'PATCH /delivery/availability (fallback without coords)',
+          apiClient.patch<DeliveryRiderProfile>('/delivery/availability', {
+            isOnline,
+            isAvailable,
+          }),
+        );
+      }
+      throw error;
+    }
+  },
+
+  getOffers(): Promise<DeliveryOffer[]> {
+    return withApiLog('GET /delivery/offers', apiClient.get<DeliveryOffer[]>('/delivery/offers'));
+  },
+
+  acceptOffer(offerId: string): Promise<{
+    order: ActiveDeliveryOrderDetail | null;
+    pickFeePaise: number;
+    walletBalancePaise: number;
+  }> {
+    return withApiLog(
+      `POST /delivery/offers/${offerId}/accept`,
+      apiClient.post(`/delivery/offers/${encodeURIComponent(offerId)}/accept`),
+    );
+  },
+
+  rejectOffer(offerId: string, reason?: string): Promise<DeliveryOffer[]> {
+    return withApiLog(
+      `POST /delivery/offers/${offerId}/reject`,
+      apiClient.post(`/delivery/offers/${encodeURIComponent(offerId)}/reject`, {
+        ...(reason ? { reason } : {}),
+      }),
+    );
+  },
+
+  getActiveOrder(): Promise<ActiveDeliveryOrderDetail | null> {
+    return withApiLog(
+      'GET /delivery/orders/active',
+      apiClient.get<ActiveDeliveryOrderDetail | null>('/delivery/orders/active'),
+    );
+  },
+
+  markPickedUp(orderId: string): Promise<ActiveDeliveryOrderDetail> {
+    return withApiLog(
+      `PATCH /delivery/orders/${orderId}/picked-up`,
+      apiClient.patch<ActiveDeliveryOrderDetail>(
+        `/delivery/orders/${encodeURIComponent(orderId)}/picked-up`,
+      ),
+    );
+  },
+
+  markOutForDelivery(orderId: string): Promise<ActiveDeliveryOrderDetail> {
+    return withApiLog(
+      `PATCH /delivery/orders/${orderId}/out-for-delivery`,
+      apiClient.patch<ActiveDeliveryOrderDetail>(
+        `/delivery/orders/${encodeURIComponent(orderId)}/out-for-delivery`,
+      ),
+    );
+  },
+
+  deliverOrder(orderId: string, otp: string, photoUrl?: string): Promise<ActiveDeliveryOrderDetail> {
+    return withApiLog(
+      `POST /delivery/orders/${orderId}/deliver`,
+      apiClient.post<ActiveDeliveryOrderDetail>(
+        `/delivery/orders/${encodeURIComponent(orderId)}/deliver`,
+        { otp: otp.trim(), ...(photoUrl ? { photoUrl } : {}) },
+      ),
+    );
+  },
+
+  failOrder(orderId: string, reason: string): Promise<ActiveDeliveryOrderDetail> {
+    return withApiLog(
+      `POST /delivery/orders/${orderId}/failed`,
+      apiClient.post<ActiveDeliveryOrderDetail>(
+        `/delivery/orders/${encodeURIComponent(orderId)}/failed`,
+        { reason: reason.trim() },
+      ),
+    );
+  },
+
+  recordLocation(lat: number, lng: number): Promise<{ accepted: true; at: string }> {
+    return withApiLog('POST /delivery/location', apiClient.post('/delivery/location', { lat, lng }));
+  },
+
+  getHistory(page = 1, limit = 20): Promise<PaginatedDeliveryResponse<DeliveryHistoryRow>> {
+    return withApiLog(
+      `GET /delivery/history?page=${page}&limit=${limit}`,
+      apiClient.get<PaginatedDeliveryResponse<DeliveryHistoryRow>>(
+        `/delivery/history?page=${page}&limit=${limit}`,
+      ),
+    );
+  },
+
+  getEarnings(from?: string, to?: string): Promise<EarningsSummary> {
+    const params = new URLSearchParams();
+    if (from) params.set('from', from);
+    if (to) params.set('to', to);
+    const qs = params.toString();
+    return withApiLog(
+      `GET /delivery/earnings${qs ? `?${qs}` : ''}`,
+      apiClient.get<EarningsSummary>(`/delivery/earnings${qs ? `?${qs}` : ''}`),
+    );
+  },
+
+  getWalletSummary(): Promise<WalletSummary> {
+    return withApiLog('GET /delivery/wallet', apiClient.get<WalletSummary>('/delivery/wallet'));
+  },
+
+  getWalletTransactions(page = 1, limit = 20): Promise<PaginatedDeliveryResponse<WalletLedgerRow>> {
+    return withApiLog(
+      `GET /delivery/wallet/transactions?page=${page}&limit=${limit}`,
+      apiClient.get<PaginatedDeliveryResponse<WalletLedgerRow>>(
+        `/delivery/wallet/transactions?page=${page}&limit=${limit}`,
+      ),
+    );
+  },
+
+  getKyc(): Promise<RiderKycView> {
+    return withApiLog('GET /delivery/profile/kyc', apiClient.get<RiderKycView>('/delivery/profile/kyc'));
+  },
+
+  submitKyc(payload: SubmitKycPayload): Promise<RiderKycView> {
+    return withApiLog(
+      'POST /delivery/profile/kyc',
+      apiClient.post<RiderKycView>('/delivery/profile/kyc', payload),
+    );
+  },
+
+  updateVehicle(payload: VehicleDetailsPayload): Promise<RiderKycView> {
+    return withApiLog(
+      'PUT /delivery/profile/kyc/vehicle',
+      apiClient.put<RiderKycView>('/delivery/profile/kyc/vehicle', payload),
+    );
+  },
+
+  presignKycDocument(
+    kind: KycDocumentKind,
+    contentType: string,
+    sizeBytes: number,
+  ): Promise<PresignedKycUpload> {
+    return withApiLog(
+      'POST /delivery/profile/kyc/document',
+      apiClient.post<PresignedKycUpload>('/delivery/profile/kyc/document', {
+        kind,
+        contentType,
+        sizeBytes,
+      }),
+    );
+  },
+
+  attachKycDocument(kind: KycDocumentKind, url: string): Promise<RiderKycView> {
+    return withApiLog(
+      'POST /delivery/profile/kyc/document/attach',
+      apiClient.post<RiderKycView>('/delivery/profile/kyc/document/attach', {
+        kind,
+        url,
+      }),
+    );
+  },
+};

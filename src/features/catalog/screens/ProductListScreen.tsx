@@ -5,78 +5,18 @@ import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacit
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SharedProductCard } from '../../../shared/components/sharedTransition';
+import { ProductGridSkeleton } from '../../../shared/components/ShimmerSkeleton';
+import { AnimatedCardEntrance } from '../../../shared/components/AnimatedCardEntrance';
+import { homeApi, mapMarketProductToCard } from '../../home/services/homeApi';
+import { useWishlist } from '../context/WishlistContext';
+import { useCart } from '../../cart/context/CartContext';
 
 const { width } = Dimensions.get('window');
 const CARD_GAP = 12;
 const HORIZONTAL_PADDING = 16;
 const CARD_WIDTH = (width - HORIZONTAL_PADDING * 2 - CARD_GAP) / 2;
 
-const FALLBACK_PRODUCTS = [
-  {
-    id: '1',
-    name: 'Surf Excel Easy Wash Detergent Powder',
-    size: '1 kg',
-    price: '₹12',
-    originalPrice: '₹15',
-    image: 'https://cdn-icons-png.flaticon.com/512/2553/2553691.png',
-  },
-  {
-    id: '2',
-    name: 'Fortune Arhar Dal (Toor Dal)',
-    size: '1 kg',
-    price: '₹10',
-    originalPrice: '₹13',
-    image: 'https://cdn-icons-png.flaticon.com/512/2553/2553609.png',
-  },
-  {
-    id: '3',
-    name: 'Fresh Apples (Fuji)',
-    size: '1 kg',
-    price: '₹4',
-    originalPrice: '₹6',
-    image: 'https://cdn-icons-png.flaticon.com/512/3194/3194591.png',
-  },
-  {
-    id: '4',
-    name: 'Aashirvaad Shudh Chakki Atta',
-    size: '5 kg',
-    price: '₹18',
-    originalPrice: '₹23',
-    image: 'https://cdn-icons-png.flaticon.com/512/3014/3014436.png',
-  },
-  {
-    id: '5',
-    name: 'Amul Taaza Toned Milk',
-    size: '1 L',
-    price: '₹1.8',
-    originalPrice: '₹2.2',
-    image: 'https://cdn-icons-png.flaticon.com/512/869/869687.png',
-  },
-  {
-    id: '6',
-    name: 'Tropicana Orange Juice',
-    size: '1 L',
-    price: '₹4.5',
-    originalPrice: '₹6',
-    image: 'https://cdn-icons-png.flaticon.com/512/2405/2405597.png',
-  },
-  {
-    id: '7',
-    name: 'Tata Tea Premium',
-    size: '500 g',
-    price: '₹7',
-    originalPrice: '₹9',
-    image: 'https://cdn-icons-png.flaticon.com/512/924/924514.png',
-  },
-  {
-    id: '8',
-    name: 'Maggi 2-Minute Noodles',
-    size: '12 pack',
-    price: '₹5',
-    originalPrice: '₹6.5',
-    image: 'https://cdn-icons-png.flaticon.com/512/3014/3014493.png',
-  },
-];
+const FALLBACK_PRODUCTS: any[] = [];
 
 const ProductListScreen = ({ route, navigation }: any) => {
   const insets = useSafeAreaInsets();
@@ -84,12 +24,49 @@ const ProductListScreen = ({ route, navigation }: any) => {
   const {
     title = 'All Products',
     products: initialProducts = FALLBACK_PRODUCTS,
+    aisleKey,
     isFavourites = false, // ← pass true when opening as Favourites
   } = route?.params || {};
 
   const [products, setProducts] = useState(initialProducts);
+  const [isLoading, setIsLoading] = useState(Boolean(aisleKey) && initialProducts.length === 0);
+  const { items: wishlistItems, isLoading: wishlistLoading, toggleFavorite, refreshWishlist } = useWishlist();
+  const { itemCount } = useCart();
+
+  useEffect(() => {
+    if (isFavourites) {
+      refreshWishlist();
+    }
+  }, [isFavourites, refreshWishlist]);
+
+  const displayedProducts = isFavourites ? wishlistItems : products;
+
+  useEffect(() => {
+    if (!aisleKey) {
+      return;
+    }
+    let active = true;
+    setIsLoading(true);
+    homeApi
+      .getMarketProducts(20, aisleKey)
+      .then((res) => {
+        if (active && res.data.length > 0) {
+          setProducts(res.data.map(mapMarketProductToCard));
+        }
+      })
+      .catch(() => {
+        // Keep initialProducts fallback on error
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [aisleKey]);
 
   // Staggered entrance animation
+  const defaultAnim = useRef(new Animated.Value(1)).current;
   const itemAnims = useRef(
     products.map(() => new Animated.Value(0))
   ).current;
@@ -110,7 +87,7 @@ const ProductListScreen = ({ route, navigation }: any) => {
   }, [products.length]);
 
   const getItemStyle = (index: number) => {
-    const anim = itemAnims[index] || new Animated.Value(1);
+    const anim = itemAnims[index] || defaultAnim;
     return {
       opacity: anim,
       transform: [
@@ -132,12 +109,10 @@ const ProductListScreen = ({ route, navigation }: any) => {
 
   // Remove from favourites
   const handleFavorite = (item: any) => {
-    if (isFavourites) {
-      setProducts((prev: any[]) => prev.filter((p) => p.id !== item.id));
-    }
+    toggleFavorite(item);
   };
 
-  const isEmpty = products.length === 0;
+  const isEmpty = displayedProducts.length === 0;
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
@@ -166,13 +141,17 @@ const ProductListScreen = ({ route, navigation }: any) => {
           <View style={styles.cartButton}>
             <Icon name="shopping-bag" size={20} color="#1a1a1a" />
             <View style={styles.cartBadge}>
-              <LocalizedText style={styles.cartBadgeText}>2</LocalizedText>
+              <LocalizedText style={styles.cartBadgeText}>{String(itemCount)}</LocalizedText>
             </View>
           </View>
         </TouchableOpacity>
       </View>
 
-      {isEmpty ? (
+      {(isFavourites ? wishlistLoading : isLoading) && displayedProducts.length === 0 ? (
+        <ScrollView showsVerticalScrollIndicator={false}>
+          <ProductGridSkeleton count={6} />
+        </ScrollView>
+      ) : isEmpty ? (
         // Empty State
         <View style={styles.emptyContainer}>
           <View style={styles.emptyIconWrapper}>
@@ -205,21 +184,18 @@ const ProductListScreen = ({ route, navigation }: any) => {
           showsVerticalScrollIndicator={false}
           contentContainerStyle={[
             styles.scrollContent,
-            { paddingBottom: insets.bottom + 24 },
+            { paddingBottom: insets.bottom + (isFavourites ? 96 : 24) },
           ]}
         >
           <View style={styles.grid}>
-            {products.map((item: any, index: number) => (
-              <Animated.View
-                key={item.id}
-                style={[styles.cardWrapper, getItemStyle(index)]}
-              >
+            {displayedProducts.map((item: any, index: number) => (
+              <AnimatedCardEntrance key={item.id} index={index} style={styles.cardWrapper}>
                 <SharedProductCard
                   item={item}
                   style={styles.gridCard} // override width & margin
                   onFavorite={handleFavorite}
                 />
-              </Animated.View>
+              </AnimatedCardEntrance>
             ))}
           </View>
         </ScrollView>

@@ -1,20 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
 import LocalizedText from '../../i18n/LocalizedText';
-import { View, StyleSheet, Dimensions, Animated, Easing, Image, ScrollView, PanResponder, FlatList, Platform } from 'react-native';
+import { View, StyleSheet, Dimensions, Animated, Easing, Image, ScrollView, PanResponder, FlatList, Platform, BackHandler } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import TouchableOpacity from '../AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSharedTransition } from './SharedTransitionContext';
 import { getProductReviews } from '../../../features/catalog/data/productReviews';
 import { useCart } from '../../../features/cart/context/CartContext';
+import { useAuth } from '../../../features/auth/context/AuthContext';
+import { useWishlist } from '../../../features/catalog/context/WishlistContext';
+import {
+  mapDetailToCard,
+  mapReviewRow,
+  productDetailApi,
+  resolveProductImages,
+} from '../../../features/catalog/services/productDetailApi';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 
-const SIMILAR_PRODUCTS = [
-  { id: '1', name: 'Fortune Soyabean Refined Oil', size: '5 L', price: '₹10', originalPrice: '₹12', image: 'https://cdn-icons-png.flaticon.com/512/2553/2553609.png' },
-  { id: '2', name: 'Fortune Rice Bran Refined Oil', size: '5 L', price: '₹15', originalPrice: '₹18', image: 'https://cdn-icons-png.flaticon.com/512/2553/2553609.png' },
-];
-const PRODUCT_DESCRIPTION =
-  'Lorem ipsum dolor sit amet, consectetur adipiscing elit. Orci, sem feugiat ut nullam nisl orci, volutpat, felis. Nunc elit, et mattis commodo condimentum tellus et. Carefully selected for freshness and quality, this product is a reliable choice for your everyday needs.';
+const PRODUCT_DESCRIPTION = 'Fresh quality product from your local store.';
 
 interface SlideItem {
   id: string;
@@ -101,7 +105,7 @@ const getProductGallery = (prodItem: any): SlideItem[] => {
 
 interface SharedTransitionOverlayProps {
   onNavigateToCart: () => void;
-  onNavigateToShop: () => void;
+  onNavigateToShop: (shop?: any) => void;
   onNavigateToReviews: (item: any) => void;
 }
 
@@ -120,10 +124,18 @@ export const SharedTransitionOverlay = ({
 
   const [visible, setVisible] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
-  const [isFavorite, setIsFavorite] = useState(false);
   const [isTransitioning, setIsTransitioning] = useState(false);
   const [isDescriptionExpanded, setIsDescriptionExpanded] = useState(false);
+  const [detailedItem, setDetailedItem] = useState<any>(null);
+  const [apiReviews, setApiReviews] = useState<any[] | null>(null);
+  const [reviewSummary, setReviewSummary] = useState<{ average: number; count: number } | null>(
+    null,
+  );
+  const [similarProducts, setSimilarProducts] = useState<any[]>([]);
   const { addProduct, itemCount } = useCart();
+  const { isAuthenticated } = useAuth();
+  const { isFavorite: isProductFavorite, toggleFavorite } = useWishlist();
+  const insets = useSafeAreaInsets();
 
   const animProgress = useRef(new Animated.Value(0)).current;
   const contentProgress = useRef(new Animated.Value(0)).current;
@@ -147,7 +159,6 @@ export const SharedTransitionOverlay = ({
       setVisible(true);
       setIsClosing(false);
       setIsTransitioning(true);
-      setIsFavorite(false);
       setIsDescriptionExpanded(false);
       dragY.setValue(0);
       contentProgress.setValue(0);
@@ -337,15 +348,115 @@ export const SharedTransitionOverlay = ({
     })
   ).current;
 
+  useEffect(() => {
+    if (!activeItem?.id || !isOverlayVisible) {
+      return;
+    }
+
+    console.log('[ItemDetails] opened with item:', activeItem);
+    setDetailedItem(null);
+    setApiReviews(null);
+    setReviewSummary(null);
+    setSimilarProducts([]);
+
+    let active = true;
+
+    const loadItemDetails = async () => {
+      const [detailRes, reviewsRes] = await Promise.allSettled([
+        productDetailApi.getProductById(activeItem.id),
+        productDetailApi.getProductReviews(activeItem.id, 10),
+      ]);
+
+      if (!active) {
+        return;
+      }
+
+      if (detailRes.status === 'fulfilled') {
+        console.log('[ItemDetails] GET /products/:id ->', detailRes.value);
+        const mapped = mapDetailToCard(detailRes.value);
+        setDetailedItem(mapped);
+
+        const aisleKey = detailRes.value.category?.aisleKey ?? detailRes.value.aisleKey;
+        if (aisleKey) {
+          productDetailApi
+            .getSimilarProducts(aisleKey, activeItem.id)
+            .then((similar) => {
+              if (active && similar.length > 0) {
+                console.log('[ItemDetails] similar products ->', similar);
+                setSimilarProducts(similar);
+              }
+            })
+            .catch((err) => {
+              console.warn('[ItemDetails] similar products error ->', err);
+            });
+        }
+      } else {
+        console.warn('[ItemDetails] GET /products/:id failed ->', detailRes.reason);
+      }
+
+      if (reviewsRes.status === 'fulfilled') {
+        console.log('[ItemDetails] GET /products/:id/reviews ->', reviewsRes.value);
+        const page = reviewsRes.value;
+        if (page.summary && page.summary.count > 0) {
+          setReviewSummary(page.summary);
+        }
+        setApiReviews(page.data.map(mapReviewRow));
+      } else {
+        console.warn('[ItemDetails] GET /products/:id/reviews failed ->', reviewsRes.reason);
+      }
+    };
+
+    loadItemDetails();
+    return () => {
+      active = false;
+    };
+  }, [activeItem, isOverlayVisible, isAuthenticated]);
+
+  const displayItem = detailedItem ? { ...activeItem, ...detailedItem } : activeItem;
+  const isFavorite = isProductFavorite(displayItem?.id);
+
+  const handleToggleFavorite = () => {
+    if (!displayItem?.id) {
+      return;
+    }
+    toggleFavorite(displayItem);
+  };
+
+  useEffect(() => {
+    if (!visible || !isOverlayVisible) {
+      return;
+    }
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      handleClose();
+      return true;
+    });
+    return () => sub.remove();
+  });
+
   if (!visible || !isOverlayVisible || !activeItem || !sourceLayout) {
     return null;
   }
 
-  const gallery = getProductGallery(activeItem);
-  const productReviews = getProductReviews(activeItem);
+  const productReviews = apiReviews ?? [];
   const averageReviewRating =
-    productReviews.reduce((total, review) => total + review.rating, 0) /
-    productReviews.length;
+    reviewSummary && reviewSummary.count > 0
+      ? reviewSummary.average
+      : productReviews.length > 0
+        ? productReviews.reduce((total, review) => total + review.rating, 0) /
+          productReviews.length
+        : 0;
+  const resolvedGallery = resolveProductImages(
+    Array.isArray(displayItem?.images) ? displayItem.images : undefined,
+    typeof displayItem?.image === 'string' ? displayItem.image : undefined,
+  );
+  const gallery: SlideItem[] =
+    resolvedGallery.length > 0
+      ? resolvedGallery.map((uri, idx) => ({
+          id: String(idx),
+          uri,
+          label: ['Front View', 'Gallery View', 'Detail View', 'Package View'][idx] ?? `Photo ${idx + 1}`,
+        }))
+      : getProductGallery(displayItem);
 
   const handleDotPress = (index: number) => {
     carouselRef.current?.scrollToOffset({
@@ -361,7 +472,7 @@ export const SharedTransitionOverlay = ({
     });
   };
 
-  const openSimilarProduct = (product: (typeof SIMILAR_PRODUCTS)[number]) => {
+  const openSimilarProduct = (product: any) => {
     similarCardRefs.current[product.id]?.measureInWindow((x, y, width, height) => {
       openProduct(
         { ...product, reviews: getProductReviews(product) },
@@ -495,17 +606,13 @@ export const SharedTransitionOverlay = ({
         renderToHardwareTextureAndroid={Platform.OS === 'android' && isTransitioning}
       >
         {/* Drag Gesture Handle Header */}
-        <View style={styles.headerArea} {...panResponder.panHandlers}>
-          {/* Subtle pull down indicator bar */}
-          <Animated.View
-            style={[
-              styles.dragIndicatorBar,
-              {
-                opacity: animProgress,
-              },
-            ]}
-          />
-
+        <View
+          style={[
+            styles.headerArea,
+            { paddingTop: Math.max(insets.top, 12) + 8 },
+          ]}
+          {...panResponder.panHandlers}
+        >
           <View style={styles.header}>
             <TouchableOpacity onPress={() => handleClose()} style={styles.headerIcon} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
               <Icon name="chevron-left" size={24} color="#1a1a1a" />
@@ -653,13 +760,29 @@ export const SharedTransitionOverlay = ({
               detailsLayoutY.current = event.nativeEvent.layout.y;
             }}
           >
+            {/* Brand & Category Pills */}
+            {(displayItem.brand || displayItem.category?.name) && (
+              <View style={styles.metaPillsRow}>
+                {displayItem.brand ? (
+                  <View style={styles.metaPill}>
+                    <LocalizedText style={styles.metaPillText}>{displayItem.brand}</LocalizedText>
+                  </View>
+                ) : null}
+                {displayItem.category?.name ? (
+                  <View style={styles.metaPill}>
+                    <LocalizedText style={styles.metaPillText}>{displayItem.category.name}</LocalizedText>
+                  </View>
+                ) : null}
+              </View>
+            )}
+
             {/* Product Name with Heart in Circular Button on the Right */}
             <View style={styles.nameAndFavoriteRow}>
-              <LocalizedText style={styles.productName}>{activeItem.name}</LocalizedText>
+              <LocalizedText style={styles.productName}>{displayItem.name}</LocalizedText>
               <TouchableOpacity
                 style={styles.favoriteCircleButton}
                 activeOpacity={0.8}
-                onPress={() => setIsFavorite(!isFavorite)}
+                onPress={handleToggleFavorite}
               >
                 <Icon
                   name="heart"
@@ -669,14 +792,44 @@ export const SharedTransitionOverlay = ({
               </TouchableOpacity>
             </View>
 
+            {/* Pack Size & Stock Status */}
+            <View style={styles.stockRow}>
+              {displayItem.size ? (
+                <LocalizedText style={styles.packSizeText}>{displayItem.size}</LocalizedText>
+              ) : null}
+              <View
+                style={[
+                  styles.stockBadge,
+                  displayItem.inStock === false ? styles.outOfStockBadge : styles.inStockBadge,
+                ]}
+              >
+                <LocalizedText
+                  style={[
+                    styles.stockBadgeText,
+                    displayItem.inStock === false ? styles.outOfStockText : styles.inStockText,
+                  ]}
+                >
+                  {displayItem.inStock === false
+                    ? 'Out of Stock'
+                    : displayItem.availableQty !== undefined
+                      ? `In Stock · ${displayItem.availableQty} left`
+                      : 'In Stock'}
+                </LocalizedText>
+              </View>
+            </View>
+
             {/* Price on Left, 4.5 Rating on Right Corner */}
             <View style={styles.priceAndRatingRow}>
               <View style={styles.priceContainer}>
-                <LocalizedText style={styles.currentPrice}>{activeItem.price}</LocalizedText>
-                <LocalizedText style={styles.originalPrice}>{activeItem.originalPrice}</LocalizedText>
-                <View style={styles.discountBadge}>
-                  <LocalizedText style={styles.discountText}>10% OFF</LocalizedText>
-                </View>
+                <LocalizedText style={styles.currentPrice}>{displayItem.price}</LocalizedText>
+                <LocalizedText style={styles.originalPrice}>{displayItem.originalPrice}</LocalizedText>
+                {displayItem.discountPct ? (
+                  <View style={styles.discountBadge}>
+                    <LocalizedText style={styles.discountText}>
+                      {`${displayItem.discountPct}% OFF`}
+                    </LocalizedText>
+                  </View>
+                ) : null}
               </View>
 
               <TouchableOpacity
@@ -692,7 +845,7 @@ export const SharedTransitionOverlay = ({
             </View>
 
             <LocalizedText style={styles.descriptionText} numberOfLines={isDescriptionExpanded ? undefined : 2}>
-              {activeItem.description || PRODUCT_DESCRIPTION}
+              {displayItem.description || PRODUCT_DESCRIPTION}
             </LocalizedText>
             <TouchableOpacity
               onPress={() => setIsDescriptionExpanded((expanded) => !expanded)}
@@ -704,27 +857,78 @@ export const SharedTransitionOverlay = ({
               </LocalizedText>
             </TouchableOpacity>
 
+            {/* Product Specifications */}
+            <LocalizedText style={styles.sectionTitle}>Product Details</LocalizedText>
+            <View style={styles.specsCard}>
+              {displayItem.brand ? (
+                <View style={styles.specRow}>
+                  <LocalizedText style={styles.specLabel}>Brand</LocalizedText>
+                  <LocalizedText style={styles.specValue}>{displayItem.brand}</LocalizedText>
+                </View>
+              ) : null}
+              {displayItem.category?.name ? (
+                <View style={styles.specRow}>
+                  <LocalizedText style={styles.specLabel}>Category</LocalizedText>
+                  <LocalizedText style={styles.specValue}>{displayItem.category.name}</LocalizedText>
+                </View>
+              ) : null}
+              {displayItem.aisleKey ? (
+                <View style={styles.specRow}>
+                  <LocalizedText style={styles.specLabel}>Aisle</LocalizedText>
+                  <LocalizedText style={styles.specValue}>{displayItem.aisleKey}</LocalizedText>
+                </View>
+              ) : null}
+              {displayItem.size ? (
+                <View style={styles.specRow}>
+                  <LocalizedText style={styles.specLabel}>Pack Size</LocalizedText>
+                  <LocalizedText style={styles.specValue}>{displayItem.size}</LocalizedText>
+                </View>
+              ) : null}
+              {displayItem.sku ? (
+                <View style={styles.specRow}>
+                  <LocalizedText style={styles.specLabel}>SKU</LocalizedText>
+                  <LocalizedText style={styles.specValue}>{displayItem.sku}</LocalizedText>
+                </View>
+              ) : null}
+              <View style={styles.specRow}>
+                <LocalizedText style={styles.specLabel}>Availability</LocalizedText>
+                <LocalizedText style={styles.specValue}>
+                  {displayItem.inStock === false
+                    ? 'Out of Stock'
+                    : displayItem.availableQty !== undefined
+                      ? `${displayItem.availableQty} units available`
+                      : 'In Stock'}
+                </LocalizedText>
+              </View>
+            </View>
+
             {/* Shop Section */}
             <LocalizedText style={styles.sectionTitle}>Shop</LocalizedText>
             <TouchableOpacity
               style={styles.shopCard}
               activeOpacity={0.8}
-              onPress={onNavigateToShop}
+              onPress={() => onNavigateToShop(displayItem.store)}
               accessibilityRole="button"
-              accessibilityLabel="View Green Valley Organic Mart"
+              accessibilityLabel={`View ${displayItem.store?.storeName || 'Store'}`}
             >
               <View style={styles.shopLeft}>
                 <View style={styles.shopIconContainer}>
                   <Icon name="shopping-bag" size={20} color="#258B3E" />
                 </View>
                 <View style={styles.shopInfo}>
-                  <LocalizedText style={styles.shopName}>Green Valley Organic Mart</LocalizedText>
-                  <LocalizedText style={styles.shopSubtext}>Delaware • 1.2 km away</LocalizedText>
+                  <LocalizedText style={styles.shopName}>
+                    {displayItem.store?.storeName || 'Local Store'}
+                  </LocalizedText>
+                  <LocalizedText style={styles.shopSubtext}>
+                    {displayItem.store?.isOpen === false ? 'Currently closed' : 'Open for delivery'}
+                  </LocalizedText>
                 </View>
               </View>
               <View style={styles.ratingBadge}>
                 <Icon name="star" size={15} color="#1A632C" style={styles.ratingStarIcon} />
-                <LocalizedText style={styles.ratingBadgeText}>4.8 Rating</LocalizedText>
+                <LocalizedText style={styles.ratingBadgeText}>
+                  {(displayItem.store?.rating ?? 0).toFixed(1)} Rating
+                </LocalizedText>
               </View>
             </TouchableOpacity>
 
@@ -746,52 +950,62 @@ export const SharedTransitionOverlay = ({
                 </TouchableOpacity>
               </View>
 
-              {productReviews.slice(0, 3).map((review) => (
-                <View key={review.id} style={styles.reviewItem}>
-                  <View style={styles.reviewHeader}>
-                    <View style={styles.reviewerInfo}>
-                      <View style={styles.avatarPlaceholder}>
-                        <LocalizedText style={styles.avatarInitial}>{review.name.charAt(0)}</LocalizedText>
+              {productReviews.length === 0 ? (
+                <LocalizedText style={styles.emptyReviewsText}>
+                  No reviews yet for this product.
+                </LocalizedText>
+              ) : (
+                productReviews.slice(0, 3).map((review) => (
+                  <View key={review.id} style={styles.reviewItem}>
+                    <View style={styles.reviewHeader}>
+                      <View style={styles.reviewerInfo}>
+                        <View style={styles.avatarPlaceholder}>
+                          <LocalizedText style={styles.avatarInitial}>
+                            {review.name.charAt(0)}
+                          </LocalizedText>
+                        </View>
+                        <View>
+                          <LocalizedText style={styles.reviewerName}>{review.name}</LocalizedText>
+                          <LocalizedText style={styles.reviewDate}>{review.date}</LocalizedText>
+                        </View>
                       </View>
-                      <View>
-                        <LocalizedText style={styles.reviewerName}>{review.name}</LocalizedText>
-                        <LocalizedText style={styles.reviewDate}>{review.date}</LocalizedText>
+                      <View style={styles.starsContainer}>
+                        {[1, 2, 3, 4, 5].map((star) => (
+                          <Icon
+                            key={star}
+                            name="star"
+                            size={14}
+                            color={star <= review.rating ? '#258B3E' : '#dfe4e1'}
+                            style={styles.star}
+                          />
+                        ))}
                       </View>
                     </View>
-                    <View style={styles.starsContainer}>
-                      {[1, 2, 3, 4, 5].map((star) => (
-                        <Icon
-                          key={star}
-                          name="star"
-                          size={14}
-                          color={star <= review.rating ? '#258B3E' : '#dfe4e1'}
-                          style={styles.star}
-                        />
-                      ))}
-                    </View>
+                    {review.text ? (
+                      <LocalizedText style={styles.reviewText}>{review.text}</LocalizedText>
+                    ) : null}
+                    {review.images.length > 0 && (
+                      <View style={styles.reviewPhotos}>
+                        {review.images.slice(0, 2).map((image: string, index: number) => (
+                          <Image
+                            key={`${review.id}-preview-${index}`}
+                            source={{ uri: image }}
+                            style={styles.reviewPhoto}
+                          />
+                        ))}
+                      </View>
+                    )}
                   </View>
-                  <LocalizedText style={styles.reviewText}>{review.text}</LocalizedText>
-                  {review.images.length > 0 && (
-                    <View style={styles.reviewPhotos}>
-                      {review.images.slice(0, 2).map((image, index) => (
-                        <Image
-                          key={`${review.id}-preview-${index}`}
-                          source={{ uri: image }}
-                          style={styles.reviewPhoto}
-                        />
-                      ))}
-                    </View>
-                  )}
-                </View>
-              ))}
+                ))
+              )}
               <TouchableOpacity
                 style={styles.seeAllButton}
-                onPress={() => onNavigateToReviews(activeItem)}
+                onPress={() => onNavigateToReviews(displayItem)}
                 activeOpacity={0.75}
                 accessibilityRole="button"
               >
                 <LocalizedText style={styles.seeAllButtonText}>
-                  See all {productReviews.length} reviews
+                  See all {reviewSummary?.count ?? productReviews.length} reviews
                 </LocalizedText>
                 <Icon name="arrow-right" size={16} color="#258B3E" />
               </TouchableOpacity>
@@ -800,7 +1014,7 @@ export const SharedTransitionOverlay = ({
             {/* Similar Products Grid */}
             <LocalizedText style={styles.sectionTitle}>Similar Products</LocalizedText>
             <View style={styles.similarProductsGrid}>
-              {SIMILAR_PRODUCTS.map((prod) => (
+              {similarProducts.map((prod) => (
                 <View
                   key={prod.id}
                   ref={(ref) => {
@@ -809,8 +1023,17 @@ export const SharedTransitionOverlay = ({
                   collapsable={false}
                   style={styles.similarCard}
                 >
-                  <TouchableOpacity style={styles.favoriteIcon}>
-                    <Icon name="heart" size={18} color="#1a1a1a" />
+                  <TouchableOpacity
+                    style={styles.favoriteIcon}
+                    onPress={() => toggleFavorite(prod)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Toggle favorite for ${prod.name}`}
+                  >
+                    <Icon
+                      name="heart"
+                      size={18}
+                      color={isProductFavorite(prod.id) ? '#ef4444' : '#1a1a1a'}
+                    />
                   </TouchableOpacity>
                   <TouchableOpacity
                     activeOpacity={0.8}
@@ -908,30 +1131,25 @@ const styles = StyleSheet.create({
     height: 300,
   },
   headerArea: {
-    paddingTop: Platform.OS === 'ios' ? 44 : 20,
     backgroundColor: '#ffffff',
     zIndex: 10,
-  },
-  dragIndicatorBar: {
-    width: 36,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: '#dcdcdc',
-    alignSelf: 'center',
-    marginBottom: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: '#f1f3f2',
   },
   header: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingHorizontal: 20,
+    paddingHorizontal: 18,
     paddingBottom: 10,
   },
   headerIcon: {
-    width: 40,
-    height: 40,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#f6f8f7',
     justifyContent: 'center',
-    alignItems: 'flex-start',
+    alignItems: 'center',
   },
   headerTitle: {
     fontSize: 18,
@@ -1093,6 +1311,85 @@ const styles = StyleSheet.create({
     color: '#258B3E',
     fontSize: 11,
     fontFamily: 'Poppins-Bold',
+  },
+  metaPillsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 8,
+  },
+  metaPill: {
+    backgroundColor: '#f2f8f5',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  metaPillText: {
+    fontSize: 11,
+    fontFamily: 'Poppins-SemiBold',
+    color: '#258B3E',
+  },
+  stockRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 8,
+  },
+  packSizeText: {
+    fontSize: 13,
+    fontFamily: 'Poppins-Medium',
+    color: '#666666',
+  },
+  stockBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  inStockBadge: {
+    backgroundColor: 'rgba(37, 139, 62, 0.12)',
+  },
+  outOfStockBadge: {
+    backgroundColor: 'rgba(239, 68, 68, 0.12)',
+  },
+  stockBadgeText: {
+    fontSize: 11,
+    fontFamily: 'Poppins-SemiBold',
+  },
+  inStockText: {
+    color: '#258B3E',
+  },
+  outOfStockText: {
+    color: '#dc2626',
+  },
+  specsCard: {
+    backgroundColor: '#f8faf9',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: '#edf2ef',
+  },
+  specRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 6,
+  },
+  specLabel: {
+    fontSize: 13,
+    fontFamily: 'Poppins-Regular',
+    color: '#7a7a7a',
+  },
+  specValue: {
+    fontSize: 13,
+    fontFamily: 'Poppins-SemiBold',
+    color: '#1a1a1a',
+  },
+  emptyReviewsText: {
+    fontSize: 13,
+    fontFamily: 'Poppins-Regular',
+    color: '#7a7a7a',
+    marginBottom: 12,
   },
   ratingBadge: {
     flexDirection: 'row',

@@ -1,38 +1,40 @@
 import React, { useEffect, useRef } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { View, StyleSheet, ScrollView, Image, StatusBar, Animated, Dimensions } from 'react-native';
+import { View, StyleSheet, ScrollView, Image, StatusBar, Animated } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-
-const { width } = Dimensions.get('window');
+import { getCategoryImage } from '../../home/services/homeApi';
+import { useCart } from '../../cart/context/CartContext';
 
 const CATEGORIES = [
-  { id: '1', name: 'Vegetables\n& Fruits', image: 'https://cdn-icons-png.flaticon.com/512/3194/3194591.png' },
-  { id: '2', name: 'Dairy &\nBreakfast', image: 'https://cdn-icons-png.flaticon.com/512/869/869687.png' },
-  { id: '3', name: 'Cold Drinks\n& Juices', image: 'https://cdn-icons-png.flaticon.com/512/2405/2405597.png' },
-  { id: '4', name: 'Instant &\nFrozen Food', image: 'https://cdn-icons-png.flaticon.com/512/3014/3014493.png' },
-  { id: '5', name: 'Tea &\nCoffee', image: 'https://cdn-icons-png.flaticon.com/512/924/924514.png' },
-  { id: '6', name: 'Atta, Rice\n& Dal', image: 'https://cdn-icons-png.flaticon.com/512/3014/3014436.png' },
-  { id: '7', name: 'Masala, Oil\n& Dry Fruits', image: 'https://cdn-icons-png.flaticon.com/512/2553/2553609.png' },
-  { id: '8', name: 'Chicken,\nMeat & Fish', image: 'https://cdn-icons-png.flaticon.com/512/3143/3143645.png' },
-  // Extra categories for a fuller "See All" screen
-  { id: '9', name: 'Snacks &\nMunchies', image: 'https://cdn-icons-png.flaticon.com/512/2553/2553691.png' },
-  { id: '10', name: 'Bakery &\nBiscuits', image: 'https://cdn-icons-png.flaticon.com/512/3082/3082060.png' },
-  { id: '11', name: 'Personal\nCare', image: 'https://cdn-icons-png.flaticon.com/512/2553/2553673.png' },
-  { id: '12', name: 'Household\nItems', image: 'https://cdn-icons-png.flaticon.com/512/3655/3655589.png' },
+  { id: '1', name: 'Fresh\nFruits', aisleKey: 'fruits', image: getCategoryImage('fruits') },
+  { id: '2', name: 'Fresh\nVegetables', aisleKey: 'vegetables', image: getCategoryImage('vegetables') },
+  { id: '3', name: 'Dairy &\nEggs', aisleKey: 'dairy', image: getCategoryImage('dairy') },
+  { id: '4', name: 'Bakery', aisleKey: 'bakery', image: getCategoryImage('bakery') },
+  { id: '5', name: 'Beverages', aisleKey: 'beverages', image: getCategoryImage('beverages') },
+  { id: '6', name: 'Snacks &\nNamkeen', aisleKey: 'snacks', image: getCategoryImage('snacks') },
+  { id: '7', name: 'Staples &\nGrains', aisleKey: 'staples', image: getCategoryImage('staples') },
+  { id: '8', name: 'Frozen\nFoods', aisleKey: 'frozen', image: getCategoryImage('frozen') },
+  { id: '9', name: 'Home &\nElectronics', aisleKey: 'electronics', image: getCategoryImage('electronics') },
 ];
 
-const CategoryListScreen = ({ navigation }: any) => {
+const CategoryListScreen = ({ navigation, route }: any) => {
   const insets = useSafeAreaInsets();
+  const { itemCount } = useCart();
+  const passedCategories = route?.params?.products;
+  const categories =
+    Array.isArray(passedCategories) && passedCategories.length > 0
+      ? passedCategories
+      : CATEGORIES;
 
   // Staggered entrance animation
   const itemAnims = useRef(
-    CATEGORIES.map(() => new Animated.Value(0))
+    categories.map(() => new Animated.Value(0))
   ).current;
 
   useEffect(() => {
-    const animations = itemAnims.map((anim, index) =>
+    const animations = itemAnims.map((anim: Animated.Value, index: number) =>
       Animated.timing(anim, {
         toValue: 1,
         duration: 400,
@@ -41,31 +43,37 @@ const CategoryListScreen = ({ navigation }: any) => {
       })
     );
     Animated.stagger(35, animations).start();
-  }, []);
+  }, [itemAnims]);
 
-  const getItemStyle = (index: number) => ({
-    opacity: itemAnims[index],
-    transform: [
-      {
-        translateY: itemAnims[index].interpolate({
-          inputRange: [0, 1],
-          outputRange: [24, 0],
-        }),
-      },
-      {
-        scale: itemAnims[index].interpolate({
-          inputRange: [0, 1],
-          outputRange: [0.9, 1],
-        }),
-      },
-    ],
-  });
+  const getItemStyle = (index: number) => {
+    const anim = itemAnims[index];
+    if (!anim) {
+      return {};
+    }
+    return {
+      opacity: anim,
+      transform: [
+        {
+          translateY: anim.interpolate({
+            inputRange: [0, 1],
+            outputRange: [24, 0],
+          }),
+        },
+        {
+          scale: anim.interpolate({
+            inputRange: [0, 1],
+            outputRange: [0.9, 1],
+          }),
+        },
+      ],
+    };
+  };
 
   const handleCategoryPress = (category: typeof CATEGORIES[0]) => {
     const cleanTitle = category.name.replace('\n', ' ');
     navigation.navigate('ProductListScreen', {
       title: cleanTitle,
-      // You can later pass filtered products here
+      aisleKey: category.aisleKey,
     });
   };
 
@@ -86,11 +94,15 @@ const CategoryListScreen = ({ navigation }: any) => {
 
         <LocalizedText style={styles.headerTitle}>All Categories</LocalizedText>
 
-        <TouchableOpacity style={styles.cartIconWrapper} activeOpacity={0.85}>
+        <TouchableOpacity
+          style={styles.cartIconWrapper}
+          activeOpacity={0.85}
+          onPress={() => navigation.navigate('CartScreen')}
+        >
           <View style={styles.cartButton}>
             <Icon name="shopping-bag" size={20} color="#1a1a1a" />
             <View style={styles.cartBadge}>
-              <LocalizedText style={styles.cartBadgeText}>2</LocalizedText>
+              <LocalizedText style={styles.cartBadgeText}>{String(itemCount)}</LocalizedText>
             </View>
           </View>
         </TouchableOpacity>
@@ -105,7 +117,7 @@ const CategoryListScreen = ({ navigation }: any) => {
         ]}
       >
         <View style={styles.grid}>
-          {CATEGORIES.map((item, index) => (
+          {categories.map((item: typeof CATEGORIES[0], index: number) => (
             <Animated.View
               key={item.id}
               style={[styles.categoryWrapper, getItemStyle(index)]}

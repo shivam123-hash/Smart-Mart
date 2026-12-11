@@ -1,10 +1,11 @@
 import React, { useState, useRef, useEffect } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
-import { View, StyleSheet, ScrollView, StatusBar, Animated, Easing, Platform, KeyboardAvoidingView } from 'react-native';
+import { Alert, View, StyleSheet, ScrollView, StatusBar, Animated, Easing, Platform, KeyboardAvoidingView } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { supportApi } from '../services/supportApi';
 
 interface Message {
   id: string;
@@ -29,24 +30,6 @@ const getTime = () => {
   const ampm = h >= 12 ? 'PM' : 'AM';
   h = h % 12 || 12;
   return `${h}:${m} ${ampm}`;
-};
-
-// Placeholder replies. Replace with your real chat backend / socket.
-const getAutoReply = (text: string) => {
-  const t = text.toLowerCase();
-  if (t.includes('order') || t.includes('track') || t.includes('where')) {
-    return 'You can track your order live from My Orders. Share your order ID and I will check the status for you.';
-  }
-  if (t.includes('pay') || t.includes('card') || t.includes('upi')) {
-    return 'Sorry about the trouble with your payment. Could you tell me the order ID and the payment method you used?';
-  }
-  if (t.includes('address')) {
-    return 'You can edit your address in Profile > Saved Addresses. If the order is already out for delivery, I can ask the rider to update it.';
-  }
-  if (t.includes('refund')) {
-    return 'Refunds usually reach your original payment method within 5-7 business days. Share your order ID and I will check the status.';
-  }
-  return 'Thanks for reaching out. Could you share a few more details so I can help you better?';
 };
 
 /* --------------------------- MESSAGE BUBBLE --------------------------- */
@@ -179,10 +162,13 @@ const TypingIndicator = () => {
 
 /* ------------------------------ SCREEN ------------------------------ */
 
-const LiveChatScreen = ({ navigation }: any) => {
+const LiveChatScreen = ({ navigation, route }: any) => {
   const insets = useSafeAreaInsets();
   const scrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
-  const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const initialTicketId =
+    typeof route?.params?.ticketId === 'string' ? route.params.ticketId : null;
+  const orderIdParam =
+    typeof route?.params?.orderId === 'string' ? route.params.orderId : undefined;
 
   const [messages, setMessages] = useState<Message[]>([
     {
@@ -195,6 +181,8 @@ const LiveChatScreen = ({ navigation }: any) => {
   const [input, setInput] = useState('');
   const [isTyping, setIsTyping] = useState(false);
   const [showQuick, setShowQuick] = useState(true);
+  const [ticketId, setTicketId] = useState<string | null>(initialTicketId);
+  const [isSending, setIsSending] = useState(false);
 
   // Animations
   const headerAnim = useRef(new Animated.Value(0)).current;
@@ -252,17 +240,62 @@ const LiveChatScreen = ({ navigation }: any) => {
 
     return () => {
       pulse.stop();
-      timers.current.forEach(clearTimeout);
     };
   }, []);
+
+  useEffect(() => {
+    if (!initialTicketId) return;
+
+    let active = true;
+    supportApi
+      .getTicket(initialTicketId)
+      .then((ticket) => {
+        if (!active) return;
+        const history: Message[] = [
+          {
+            id: 'ticket-description',
+            from: 'user',
+            text: ticket.description,
+            time: new Date(ticket.createdAt ?? Date.now()).toLocaleTimeString([], {
+              hour: 'numeric',
+              minute: '2-digit',
+            }),
+          },
+          ...ticket.messages.map((message, index) => ({
+            id: `ticket-message-${index}`,
+            from: message.byRole === 'customer' ? ('user' as const) : ('agent' as const),
+            text: message.body,
+            time: new Date(message.at).toLocaleTimeString([], {
+              hour: 'numeric',
+              minute: '2-digit',
+            }),
+          })),
+        ];
+        setTicketId(ticket.id);
+        setMessages((current) => [...current.slice(0, 1), ...history]);
+        setShowQuick(false);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          Alert.alert(
+            'Could not load conversation',
+            error instanceof Error ? error.message : 'Please try again.',
+          );
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [initialTicketId]);
 
   const scrollToEnd = () => {
     setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 60);
   };
 
-  const sendMessage = (text: string) => {
+  const sendMessage = async (text: string) => {
     const trimmed = text.trim();
-    if (!trimmed) return;
+    if (!trimmed || isSending) return;
 
     Animated.sequence([
       Animated.timing(sendScale, { toValue: 0.85, duration: 80, useNativeDriver: true }),
@@ -281,31 +314,45 @@ const LiveChatScreen = ({ navigation }: any) => {
       time: getTime(),
     };
     setMessages((prev) => [...prev, userMsg]);
-    setInput('');
     setShowQuick(false);
+    setIsSending(true);
+    setIsTyping(true);
     scrollToEnd();
 
-    // Simulated agent response
-    const typingTimer = setTimeout(() => {
-      setIsTyping(true);
-      scrollToEnd();
-    }, 500);
-
-    const replyTimer = setTimeout(() => {
+    try {
+      const ticket = ticketId
+        ? await supportApi.addMessage(ticketId, trimmed)
+        : await supportApi.createTicket({
+            type: 'other',
+            subject: orderIdParam ? `Support for order ${orderIdParam}` : 'Customer support chat',
+            description: trimmed,
+            ...(orderIdParam ? { orderId: orderIdParam } : {}),
+          });
+      setTicketId(ticket.id);
+      setInput('');
+      if (!ticketId) {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `a-${Date.now()}`,
+            from: 'agent',
+            text: `We received your request. Your support ticket is ${ticket.code}.`,
+            time: getTime(),
+          },
+        ]);
+      }
+    } catch (error) {
+      setMessages((prev) => prev.filter((message) => message.id !== userMsg.id));
+      setInput(trimmed);
+      Alert.alert(
+        'Message not sent',
+        error instanceof Error ? error.message : 'Please try again.',
+      );
+    } finally {
       setIsTyping(false);
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}`,
-          from: 'agent',
-          text: getAutoReply(trimmed),
-          time: getTime(),
-        },
-      ]);
+      setIsSending(false);
       scrollToEnd();
-    }, 2200);
-
-    timers.current.push(typingTimer, replyTimer);
+    }
   };
 
   const canSend = input.trim().length > 0;
@@ -362,7 +409,7 @@ const LiveChatScreen = ({ navigation }: any) => {
 
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         {/* Messages */}
         <Animated.View style={{ flex: 1, opacity: bodyAnim }}>
@@ -448,9 +495,9 @@ const LiveChatScreen = ({ navigation }: any) => {
 
           <Animated.View style={{ transform: [{ scale: sendScale }] }}>
             <TouchableOpacity
-              style={[styles.sendBtn, !canSend && styles.sendBtnDisabled]}
+              style={[styles.sendBtn, (!canSend || isSending) && styles.sendBtnDisabled]}
               activeOpacity={0.85}
-              disabled={!canSend}
+              disabled={!canSend || isSending}
               onPress={() => sendMessage(input)}
             >
               <Icon name="send" size={20} color="#ffffff" />

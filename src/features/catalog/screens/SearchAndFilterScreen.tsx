@@ -6,48 +6,75 @@ import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacit
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SharedProductCard } from '../../../shared/components/sharedTransition';
+import { ProductGridSkeleton } from '../../../shared/components/ShimmerSkeleton';
+import { AnimatedCardEntrance } from '../../../shared/components/AnimatedCardEntrance';
+import { homeApi, mapMarketProductToCard } from '../../home/services/homeApi';
 
 const { width } = Dimensions.get('window');
 const CARD_GAP = 12;
 const HORIZONTAL_PADDING = 16;
 const CARD_WIDTH = (width - HORIZONTAL_PADDING * 2 - CARD_GAP) / 2;
 
-// Sample data
-const ALL_PRODUCTS = [
-  { id: '1', name: 'Surf Excel Easy Wash Detergent Powder', size: '1 kg', price: '₹12', originalPrice: '₹15', image: 'https://cdn-icons-png.flaticon.com/512/2553/2553691.png', category: 'Household' },
-  { id: '2', name: 'Fortune Arhar Dal (Toor Dal)', size: '1 kg', price: '₹10', originalPrice: '₹13', image: 'https://cdn-icons-png.flaticon.com/512/2553/2553609.png', category: 'Staples' },
-  { id: '3', name: 'Fresh Apples (Fuji)', size: '1 kg', price: '₹4', originalPrice: '₹6', image: 'https://cdn-icons-png.flaticon.com/512/3194/3194591.png', category: 'Fruits' },
-  { id: '4', name: 'Aashirvaad Shudh Chakki Atta', size: '5 kg', price: '₹18', originalPrice: '₹23', image: 'https://cdn-icons-png.flaticon.com/512/3014/3014436.png', category: 'Staples' },
-  { id: '5', name: 'Amul Taaza Toned Milk', size: '1 L', price: '₹1.8', originalPrice: '₹2.2', image: 'https://cdn-icons-png.flaticon.com/512/869/869687.png', category: 'Dairy' },
-  { id: '6', name: 'Tropicana Orange Juice', size: '1 L', price: '₹4.5', originalPrice: '₹6', image: 'https://cdn-icons-png.flaticon.com/512/2405/2405597.png', category: 'Beverages' },
-  { id: '7', name: 'Tata Tea Premium', size: '500 g', price: '₹7', originalPrice: '₹9', image: 'https://cdn-icons-png.flaticon.com/512/924/924514.png', category: 'Beverages' },
-  { id: '8', name: 'Maggi 2-Minute Noodles', size: '12 pack', price: '₹5', originalPrice: '₹6.5', image: 'https://cdn-icons-png.flaticon.com/512/3014/3014493.png', category: 'Instant' },
-  { id: '9', name: 'Fortune Sunlite Refined Oil', size: '5 L', price: '₹22', originalPrice: '₹27', image: 'https://cdn-icons-png.flaticon.com/512/2553/2553609.png', category: 'Staples' },
-  { id: '10', name: 'Fresh Farm Chicken Breast', size: '500 g', price: '₹5.5', originalPrice: '₹7', image: 'https://cdn-icons-png.flaticon.com/512/3143/3143645.png', category: 'Meat' },
-  { id: '11', name: 'Britannia Good Day Cookies', size: '600 g', price: '₹4', originalPrice: '₹5.5', image: 'https://cdn-icons-png.flaticon.com/512/3082/3082060.png', category: 'Snacks' },
-  { id: '12', name: 'Lay\'s Classic Salted Chips', size: '150 g', price: '₹2.5', originalPrice: '₹3.2', image: 'https://cdn-icons-png.flaticon.com/512/2553/2553691.png', category: 'Snacks' },
-];
+const ALL_PRODUCTS: any[] = [];
 
-const RECENT_SEARCHES = ['Milk', 'Apples', 'Atta', 'Detergent', 'Chicken'];
+const INITIAL_RECENT_SEARCHES = ['Milk', 'Apples', 'Atta', 'Detergent', 'Bread'];
 const POPULAR_SEARCHES = ['Fresh Fruits', 'Dairy', 'Rice & Dal', 'Snacks', 'Oil', 'Tea'];
 
-const FILTER_CATEGORIES = ['All', 'Fruits', 'Dairy', 'Staples', 'Beverages', 'Snacks', 'Meat', 'Household', 'Instant'];
-const PRICE_RANGES = ['All', 'Under ₹5', '₹5 - ₹10', '₹10 - ₹20', 'Above ₹20'];
+const FILTER_CATEGORIES = ['All', 'Fruits', 'Vegetables', 'Dairy', 'Bakery', 'Beverages', 'Snacks', 'Staples', 'Frozen', 'Electronics'];
+const PRICE_RANGES = ['All', 'Under ₹50', '₹50 - ₹150', '₹150 - ₹500', 'Above ₹500'];
+const SORT_OPTIONS = ['Relevance', 'Price: Low to High', 'Price: High to Low', 'Best Discount'] as const;
+type SortOption = (typeof SORT_OPTIONS)[number];
 
-const SearchAndFilterScreen = ({ navigation }: any) => {
+const SearchAndFilterScreen = ({ navigation, route }: any) => {
   const insets = useSafeAreaInsets();
   const searchInputRef = useRef<React.ElementRef<typeof NativeTextInput>>(null);
+  const openFiltersParam = Boolean(route?.params?.openFilters);
 
   const [query, setQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [selectedPrice, setSelectedPrice] = useState('All');
-  const [showFilters, setShowFilters] = useState(false);
+  const [selectedSort, setSelectedSort] = useState<SortOption>('Relevance');
+  const [recentSearches, setRecentSearches] = useState<string[]>(INITIAL_RECENT_SEARCHES);
+  const [showFilters, setShowFilters] = useState(openFiltersParam);
+  const [allProducts, setAllProducts] = useState<any[]>(ALL_PRODUCTS);
+  const [isLoading, setIsLoading] = useState(true);
   const [results, setResults] = useState<any[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    const trimmed = query.trim();
+    const timer = setTimeout(() => {
+      setIsLoading(true);
+      homeApi
+        .searchProducts({
+          q: trimmed.length >= 2 ? trimmed : undefined,
+          aisleKey: selectedCategory !== 'All' ? selectedCategory.toLowerCase() : undefined,
+          limit: 50,
+        })
+        .then((res) => {
+          if (!active) return;
+          const mapped = (res.data || []).map((row) => ({
+            ...mapMarketProductToCard(row),
+            category: row.aisleKey || 'All',
+          }));
+          setAllProducts(mapped);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (active) setIsLoading(false);
+        });
+    }, 220);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [query, selectedCategory]);
 
   // Animations
   const headerAnim = useRef(new Animated.Value(0)).current;
   const contentAnim = useRef(new Animated.Value(0)).current;
-  const filterAnim = useRef(new Animated.Value(0)).current;
+  const filterAnim = useRef(new Animated.Value(openFiltersParam ? 1 : 0)).current;
   const resultsAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
@@ -65,38 +92,57 @@ const SearchAndFilterScreen = ({ navigation }: any) => {
       }),
     ]).start();
 
-    // Auto focus search
-    setTimeout(() => {
-      searchInputRef.current?.focus();
-    }, 300);
-  }, []);
+    if (!openFiltersParam) {
+      setTimeout(() => {
+        searchInputRef.current?.focus();
+      }, 300);
+    }
+  }, [openFiltersParam]);
 
   useEffect(() => {
     // Filter products
-    let filtered = [...ALL_PRODUCTS];
+    let filtered = [...allProducts];
 
     if (query.trim()) {
       const q = query.toLowerCase();
       filtered = filtered.filter(
         (p) =>
           p.name.toLowerCase().includes(q) ||
-          p.category.toLowerCase().includes(q)
+          (p.category || '').toLowerCase().includes(q)
       );
     }
 
     if (selectedCategory !== 'All') {
-      filtered = filtered.filter((p) => p.category === selectedCategory);
+      filtered = filtered.filter(
+        (p) => (p.category || '').toLowerCase() === selectedCategory.toLowerCase(),
+      );
     }
 
     if (selectedPrice !== 'All') {
       filtered = filtered.filter((p) => {
         const price = parseFloat(p.price.replace(/[^0-9.]/g, ''));
-        if (selectedPrice === 'Under ₹5') return price < 5;
-        if (selectedPrice === '₹5 - ₹10') return price >= 5 && price <= 10;
-        if (selectedPrice === '₹10 - ₹20') return price > 10 && price <= 20;
-        if (selectedPrice === 'Above ₹20') return price > 20;
+        if (selectedPrice === 'Under ₹50') return price < 50;
+        if (selectedPrice === '₹50 - ₹150') return price >= 50 && price <= 150;
+        if (selectedPrice === '₹150 - ₹500') return price > 150 && price <= 500;
+        if (selectedPrice === 'Above ₹500') return price > 500;
         return true;
       });
+    }
+
+    if (selectedSort === 'Price: Low to High') {
+      filtered.sort(
+        (a, b) =>
+          parseFloat(a.price.replace(/[^0-9.]/g, '')) -
+          parseFloat(b.price.replace(/[^0-9.]/g, '')),
+      );
+    } else if (selectedSort === 'Price: High to Low') {
+      filtered.sort(
+        (a, b) =>
+          parseFloat(b.price.replace(/[^0-9.]/g, '')) -
+          parseFloat(a.price.replace(/[^0-9.]/g, '')),
+      );
+    } else if (selectedSort === 'Best Discount') {
+      filtered.sort((a, b) => (b.discountPct ?? 0) - (a.discountPct ?? 0));
     }
 
     setResults(filtered);
@@ -108,7 +154,7 @@ const SearchAndFilterScreen = ({ navigation }: any) => {
       duration: 350,
       useNativeDriver: true,
     }).start();
-  }, [query, selectedCategory, selectedPrice]);
+  }, [allProducts, query, resultsAnim, selectedCategory, selectedPrice, selectedSort]);
 
   const toggleFilters = () => {
     const toValue = showFilters ? 0 : 1;
@@ -129,10 +175,22 @@ const SearchAndFilterScreen = ({ navigation }: any) => {
 
   const handleRecentPress = (text: string) => {
     setQuery(text);
+    setRecentSearches((prev) => [text, ...prev.filter((item) => item !== text)].slice(0, 8));
     Keyboard.dismiss();
   };
 
-  const hasQueryOrFilter = query.trim().length > 0 || selectedCategory !== 'All' || selectedPrice !== 'All';
+  const resetAllFilters = () => {
+    setQuery('');
+    setSelectedCategory('All');
+    setSelectedPrice('All');
+    setSelectedSort('Relevance');
+  };
+
+  const hasQueryOrFilter =
+    query.trim().length > 0 ||
+    selectedCategory !== 'All' ||
+    selectedPrice !== 'All' ||
+    selectedSort !== 'Relevance';
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
@@ -242,6 +300,22 @@ const SearchAndFilterScreen = ({ navigation }: any) => {
             </TouchableOpacity>
           ))}
         </ScrollView>
+
+        <LocalizedText style={[styles.filterLabel, { marginTop: 14 }]}>Sort By</LocalizedText>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
+          {SORT_OPTIONS.map((option) => (
+            <TouchableOpacity
+              key={option}
+              style={[styles.chip, selectedSort === option && styles.chipActive]}
+              onPress={() => setSelectedSort(option)}
+              activeOpacity={0.8}
+            >
+              <LocalizedText style={[styles.chipText, selectedSort === option && styles.chipTextActive]}>
+                {option}
+              </LocalizedText>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
       </Animated.View>
 
       <Animated.View
@@ -268,15 +342,16 @@ const SearchAndFilterScreen = ({ navigation }: any) => {
             keyboardShouldPersistTaps="handled"
           >
             {/* Recent Searches */}
-            <View style={styles.section}>
-              <View style={styles.sectionHeader}>
-                <LocalizedText style={styles.sectionTitle}>Recent Searches</LocalizedText>
-                <TouchableOpacity>
-                  <LocalizedText style={styles.clearText}>Clear</LocalizedText>
-                </TouchableOpacity>
-              </View>
-              <View style={styles.tagsWrap}>
-                {RECENT_SEARCHES.map((item) => (
+            {recentSearches.length > 0 && (
+              <View style={styles.section}>
+                <View style={styles.sectionHeader}>
+                  <LocalizedText style={styles.sectionTitle}>Recent Searches</LocalizedText>
+                  <TouchableOpacity onPress={() => setRecentSearches([])}>
+                    <LocalizedText style={styles.clearText}>Clear</LocalizedText>
+                  </TouchableOpacity>
+                </View>
+                <View style={styles.tagsWrap}>
+                  {recentSearches.map((item) => (
                   <TouchableOpacity
                     key={item}
                     style={styles.tag}
@@ -289,6 +364,7 @@ const SearchAndFilterScreen = ({ navigation }: any) => {
                 ))}
               </View>
             </View>
+            )}
 
             {/* Popular Searches */}
             <View style={styles.section}>
@@ -317,7 +393,9 @@ const SearchAndFilterScreen = ({ navigation }: any) => {
               </LocalizedText>
             </View>
 
-            {results.length === 0 ? (
+            {isLoading ? (
+              <ProductGridSkeleton count={6} />
+            ) : results.length === 0 ? (
               <View style={styles.emptyContainer}>
                 <View style={styles.emptyIconWrapper}>
                   <Icon name="search" size={42} color="#258B3E" />
@@ -326,6 +404,13 @@ const SearchAndFilterScreen = ({ navigation }: any) => {
                 <LocalizedText style={styles.emptySubtitle}>
                   Try a different keyword or adjust the filters
                 </LocalizedText>
+                <TouchableOpacity
+                  onPress={resetAllFilters}
+                  style={[styles.chip, styles.chipActive, { marginTop: 16 }]}
+                  activeOpacity={0.85}
+                >
+                  <LocalizedText style={styles.chipTextActive}>Clear Filters</LocalizedText>
+                </TouchableOpacity>
               </View>
             ) : (
               <FlatList
@@ -339,12 +424,12 @@ const SearchAndFilterScreen = ({ navigation }: any) => {
                 ]}
                 columnWrapperStyle={styles.gridRow}
                 renderItem={({ item, index }) => (
-                  <View style={styles.cardWrapper}>
+                  <AnimatedCardEntrance index={index} style={styles.cardWrapper}>
                     <SharedProductCard
                       item={item}
                       style={styles.gridCard}
                     />
-                  </View>
+                  </AnimatedCardEntrance>
                 )}
               />
             )}

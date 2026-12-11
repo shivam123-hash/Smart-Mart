@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import {
   View,
@@ -13,12 +13,23 @@ import {
   FlatList,
   NativeSyntheticEvent,
   NativeScrollEvent,
+  type ListRenderItemInfo,
 } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SharedProductCard } from '../../../shared/components/sharedTransition';
 import { HomeSkeleton, useHomeEntranceAnimation, AnimatedSectionWrapper } from '../components/animations';
+import { useAuth } from '../../auth/context/AuthContext';
+import { useCart } from '../../cart/context/CartContext';
+import {
+  formatPaiseToRupees,
+  getCategoryImage,
+  homeApi,
+  mapMarketProductToCard,
+} from '../services/homeApi';
+import { ordersApi, resolveOrderItemImage } from '../../orders/services/ordersApi';
+import { addressApi } from '../../account/services/addressApi';
 
 const { width } = Dimensions.get('window');
 const BANNER_WIDTH = width - 32;
@@ -28,136 +39,125 @@ const OFFERS = [
     id: '1',
     title: 'Super Saver Weekdays',
     subtitle: 'Get up to 50% OFF on Fresh Fruits & Vegetables',
+    badge: 'UP TO 50% OFF',
+    couponCode: 'SAVE10',
+    aisleKey: 'fruits',
     image: 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=800&q=80',
   },
   {
     id: '2',
     title: 'Dairy & Breakfast Bash',
     subtitle: 'Flat ₹50 OFF on orders above ₹299',
+    badge: 'FLAT ₹50 OFF',
+    couponCode: 'FRESH15',
+    aisleKey: 'dairy',
     image: 'https://images.unsplash.com/photo-1628088062854-d1870b4553da?auto=format&fit=crop&w=800&q=80',
   },
   {
     id: '3',
     title: 'Instant Munchies & Snacks',
     subtitle: 'Buy 1 Get 1 Free on Selected Chips & Biscuits',
+    badge: 'B1G1 DEALS',
+    couponCode: 'SAVE10',
+    aisleKey: 'snacks',
     image: 'https://images.unsplash.com/photo-1621939514649-280e2ee25f60?auto=format&fit=crop&w=800&q=80',
   },
   {
     id: '4',
     title: 'Pantry & Essentials Fest',
     subtitle: 'Up to 30% OFF on Rice, Atta & Cooking Oils',
+    badge: 'UP TO 30% OFF',
+    couponCode: 'FRESH15',
+    aisleKey: 'staples',
     image: 'https://images.unsplash.com/photo-1586201375761-83865001e31c?auto=format&fit=crop&w=800&q=80',
   },
   {
     id: '5',
     title: 'Cool Drinks & Beverages',
     subtitle: 'Save Extra 20% on Fresh Juices & Sodas',
+    badge: 'EXTRA 20% OFF',
+    couponCode: 'SAVE10',
+    aisleKey: 'beverages',
     image: 'https://images.unsplash.com/photo-1622483767028-3f66f32aef97?auto=format&fit=crop&w=800&q=80',
   },
 ];
 
 const CATEGORIES = [
-  { id: '1', name: 'Vegetables\n& Fruits', image: 'https://cdn-icons-png.flaticon.com/512/3194/3194591.png' },
-  { id: '2', name: 'Dairy &\nBreakfast', image: 'https://cdn-icons-png.flaticon.com/512/869/869687.png' },
-  { id: '3', name: 'Cold Drinks\n& Juices', image: 'https://cdn-icons-png.flaticon.com/512/2405/2405597.png' },
-  { id: '4', name: 'Instant &\nFrozen Food', image: 'https://cdn-icons-png.flaticon.com/512/3014/3014493.png' },
-  { id: '5', name: 'Tea &\nCoffee', image: 'https://cdn-icons-png.flaticon.com/512/924/924514.png' },
-  { id: '6', name: 'Atta, Rice\n& Dal', image: 'https://cdn-icons-png.flaticon.com/512/3014/3014436.png' },
-  { id: '7', name: 'Masala, Oil\n& Dry Fruits', image: 'https://cdn-icons-png.flaticon.com/512/2553/2553609.png' },
-  { id: '8', name: 'Chicken,\nMeat & Fish', image: 'https://cdn-icons-png.flaticon.com/512/3143/3143645.png' },
-  { id: '9', name: 'Snacks &\nMunchies', image: 'https://cdn-icons-png.flaticon.com/512/2553/2553691.png' },
-  { id: '10', name: 'Bakery &\nBiscuits', image: 'https://cdn-icons-png.flaticon.com/512/3082/3082060.png' },
-  { id: '11', name: 'Personal\nCare', image: 'https://cdn-icons-png.flaticon.com/512/2553/2553673.png' },
-  { id: '12', name: 'Household\nItems', image: 'https://cdn-icons-png.flaticon.com/512/3655/3655589.png' },
-  { id: '13', name: 'Baby\nCare', image: 'https://cdn-icons-png.flaticon.com/512/3082/3082011.png' },
-  { id: '14', name: 'Pet\nCare', image: 'https://cdn-icons-png.flaticon.com/512/2347/2347028.png' },
-  { id: '15', name: 'Organic &\nHealthy', image: 'https://cdn-icons-png.flaticon.com/512/415/415682.png' },
-  { id: '16', name: 'Cleaning\nEssentials', image: 'https://cdn-icons-png.flaticon.com/512/2553/2553691.png' },
+  { id: '1', name: 'Fresh\nFruits', aisleKey: 'fruits', image: getCategoryImage('fruits') },
+  { id: '2', name: 'Fresh\nVegetables', aisleKey: 'vegetables', image: getCategoryImage('vegetables') },
+  { id: '3', name: 'Dairy &\nEggs', aisleKey: 'dairy', image: getCategoryImage('dairy') },
+  { id: '4', name: 'Bakery', aisleKey: 'bakery', image: getCategoryImage('bakery') },
+  { id: '5', name: 'Beverages', aisleKey: 'beverages', image: getCategoryImage('beverages') },
+  { id: '6', name: 'Snacks &\nNamkeen', aisleKey: 'snacks', image: getCategoryImage('snacks') },
+  { id: '7', name: 'Staples &\nGrains', aisleKey: 'staples', image: getCategoryImage('staples') },
+  { id: '8', name: 'Frozen\nFoods', aisleKey: 'frozen', image: getCategoryImage('frozen') },
+  { id: '9', name: 'Home &\nElectronics', aisleKey: 'electronics', image: getCategoryImage('electronics') },
 ];
 
-const BEST_DEALS = [
-  { id: '1', name: 'Surf Excel Easy Wash Detergent Powder', size: '1 kg', price: '₹12', originalPrice: '₹15', image: 'https://cdn-icons-png.flaticon.com/512/2553/2553691.png' },
-  { id: '2', name: 'Fortune Arhar Dal (Toor Dal)', size: '1 kg', price: '₹10', originalPrice: '₹13', image: 'https://cdn-icons-png.flaticon.com/512/2553/2553609.png' },
-  { id: '3', name: 'Fresh Apples (Fuji)', size: '1 kg', price: '₹4', originalPrice: '₹6', image: 'https://cdn-icons-png.flaticon.com/512/3194/3194591.png' },
-  { id: '4', name: 'Aashirvaad Shudh Chakki Atta', size: '5 kg', price: '₹18', originalPrice: '₹23', image: 'https://cdn-icons-png.flaticon.com/512/3014/3014436.png' },
-  { id: '5', name: 'Amul Taaza Toned Milk', size: '1 L', price: '₹1.8', originalPrice: '₹2.2', image: 'https://cdn-icons-png.flaticon.com/512/869/869687.png' },
-];
-
-const NEARBY = [
-  { id: '1', name: 'Aashirvaad Shudh Chakki Atta', size: '5 kg', price: '₹18', originalPrice: '₹25', image: 'https://cdn-icons-png.flaticon.com/512/3014/3014436.png' },
-  { id: '2', name: 'Fresh Dairy Milk 1L', size: '1 L', price: '₹2', originalPrice: '₹3', image: 'https://cdn-icons-png.flaticon.com/512/869/869687.png' },
-  { id: '3', name: 'Orange Juice Premium', size: '1 L', price: '₹5', originalPrice: '₹7', image: 'https://cdn-icons-png.flaticon.com/512/2405/2405597.png' },
-];
-
-const ORDER_AGAIN = [
-  { id: '1', name: 'Lipton Green Tea Bags', size: '100 pcs', price: '₹8', originalPrice: '₹10', image: 'https://cdn-icons-png.flaticon.com/512/924/924514.png' },
-  { id: '2', name: 'Frozen Green Peas', size: '1 kg', price: '₹3', originalPrice: '₹4', image: 'https://cdn-icons-png.flaticon.com/512/3014/3014493.png' },
-];
-
-const SAVED_ADDRESSES = [
-  {
-    id: '1',
-    type: 'Home',
-    address: '6391 Elgin St. Celina, Delaware 10299',
-    isDefault: true,
-  },
-  {
-    id: '2',
-    type: 'Work',
-    address: '1901 Thornridge Cir. Shiloh, Hawaii 81063',
-    isDefault: false,
-  },
-  {
-    id: '3',
-    type: 'Other',
-    address: '2464 Royal Ln. Mesa, New Jersey 45463',
-    isDefault: false,
-  },
-];
-
-const PaginationDot = ({ active }: { active: boolean }) => {
-  const widthAnim = useRef(new Animated.Value(active ? 18 : 6)).current;
-  const colorAnim = useRef(new Animated.Value(active ? 1 : 0)).current;
-
-  useEffect(() => {
-    Animated.parallel([
-      Animated.timing(widthAnim, {
-        toValue: active ? 18 : 6,
-        duration: 250,
-        useNativeDriver: false,
-      }),
-      Animated.timing(colorAnim, {
-        toValue: active ? 1 : 0,
-        duration: 250,
-        useNativeDriver: false,
-      }),
-    ]).start();
-  }, [active]);
-
-  const backgroundColor = colorAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: ['#d8d8d8', '#258B3E'],
-  });
-
-  return (
-    <Animated.View
-      style={[
-        styles.paginationDot,
-        {
-          width: widthAnim,
-          backgroundColor,
-        },
-      ]}
-    />
-  );
+type HomeProductCard = {
+  id: string;
+  name: string;
+  size: string;
+  price: string;
+  originalPrice: string;
+  image: string;
+  vendorId?: string;
+  store?: { id: string; storeName: string; slug: string };
 };
 
+type HomeSavedAddress = {
+  id: string;
+  type: string;
+  address: string;
+  isDefault: boolean;
+};
+
+const BEST_DEALS: HomeProductCard[] = [];
+
+const NEARBY: HomeProductCard[] = [];
+
+const ORDER_AGAIN: HomeProductCard[] = [];
+
+const SAVED_ADDRESSES: HomeSavedAddress[] = [];
+
 const HomeScreen = ({ navigation }: any) => {
+  const { isAuthenticated, user } = useAuth();
+  const isCustomer = isAuthenticated && user?.role === 'customer';
+  const { itemCount } = useCart();
+  const cartBadgeScale = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    if (itemCount <= 0) return;
+    Animated.sequence([
+      Animated.spring(cartBadgeScale, {
+        toValue: 1.25,
+        friction: 4,
+        tension: 200,
+        useNativeDriver: true,
+      }),
+      Animated.spring(cartBadgeScale, {
+        toValue: 1,
+        friction: 5,
+        tension: 150,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [cartBadgeScale, itemCount]);
   const [isLoading, setIsLoading] = useState(true);
   const [showAddressDropdown, setShowAddressDropdown] = useState(false);
-  const [selectedAddress, setSelectedAddress] = useState(SAVED_ADDRESSES[0]);
+  const [addresses, setAddresses] = useState(SAVED_ADDRESSES);
+  const [selectedAddress, setSelectedAddress] = useState<HomeSavedAddress>({
+    id: '',
+    type: 'Location',
+    address: 'Select delivery address',
+    isDefault: false,
+  });
+  const [categories, setCategories] = useState(CATEGORIES);
+  const [bestDeals, setBestDeals] = useState(BEST_DEALS);
+  const [nearbyProducts, setNearbyProducts] = useState(NEARBY);
+  const [orderAgainProducts, setOrderAgainProducts] = useState(ORDER_AGAIN);
 
-  const [activeBannerIndex, setActiveBannerIndex] = useState(0);
+  const activeBannerIndexRef = useRef(0);
+  const isBannerInteractingRef = useRef(false);
   const bannerListRef = useRef<FlatList>(null);
   const scrollX = useRef(new Animated.Value(0)).current;
 
@@ -165,29 +165,184 @@ const HomeScreen = ({ navigation }: any) => {
   const dropdownScale = useRef(new Animated.Value(0.95)).current;
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      setIsLoading(false);
-    }, 1200);
-    return () => clearTimeout(timer);
-  }, []);
+    let active = true;
 
-  // Auto-scroll Banners repeatedly
+    const loadHomeData = async () => {
+      try {
+        const [productsRes, storesRes, addressesRes, ordersRes] = await Promise.allSettled([
+          homeApi.getMarketProducts(12),
+          homeApi.getStores(5),
+          isCustomer ? homeApi.getAddresses() : Promise.resolve(null),
+          isCustomer ? homeApi.getRecentOrders(3) : Promise.resolve(null),
+        ]);
+
+        if (!active) {
+          return;
+        }
+
+        if (productsRes.status === 'rejected') {
+          console.warn('[HomeScreen] GET /products failed ->', productsRes.reason);
+        }
+        if (ordersRes.status === 'rejected') {
+          console.warn('[HomeScreen] GET /orders failed ->', ordersRes.reason);
+        }
+
+        if (productsRes.status === 'fulfilled' && productsRes.value.data.length > 0) {
+          console.log('[HomeScreen] GET /products ->', productsRes.value.data);
+          const rawProducts = productsRes.value.data;
+          const bestDealsList = [...rawProducts]
+            .sort((a, b) => (b.discountPct ?? 0) - (a.discountPct ?? 0))
+            .slice(0, 6)
+            .map(mapMarketProductToCard);
+          const nearbyList = [...rawProducts]
+            .sort(
+              (a, b) =>
+                (a.store?.distanceKm ?? Number.MAX_SAFE_INTEGER) -
+                (b.store?.distanceKm ?? Number.MAX_SAFE_INTEGER),
+            )
+            .slice(0, 6)
+            .map(mapMarketProductToCard);
+          console.log('[HomeScreen] Best Deal products ->', bestDealsList);
+          console.log('[HomeScreen] Near by you products ->', nearbyList);
+          setBestDeals(bestDealsList);
+          setNearbyProducts(nearbyList);
+        }
+
+        if (storesRes.status === 'fulfilled' && storesRes.value.data.length > 0) {
+          const topStoreId = storesRes.value.data[0].id;
+          try {
+            const aisleGroups = await homeApi.getStoreCategories(topStoreId);
+            if (!active) {
+              return;
+            }
+            const flattened = aisleGroups.flatMap((group) =>
+              group.categories.map((cat) => ({
+                id: cat.id,
+                name: cat.name,
+                aisleKey: group.aisleKey,
+                image: getCategoryImage(group.aisleKey, cat.slug, cat.imageUrl),
+              })),
+            );
+            if (flattened.length > 0) {
+              console.log('[HomeScreen] Categories ->', flattened);
+              setCategories(flattened);
+            }
+          } catch {
+            // Keep default categories on failure
+          }
+        }
+
+        if (
+          addressesRes.status === 'fulfilled' &&
+          Array.isArray(addressesRes.value) &&
+          addressesRes.value.length > 0
+        ) {
+          const mappedAddresses = addressesRes.value.map((addr) => ({
+            id: addr.id,
+            type: addr.label || 'Address',
+            address: [addr.line1, addr.city, addr.state, addr.pincode]
+              .filter(Boolean)
+              .join(', '),
+            isDefault: Boolean(addr.isDefault),
+          }));
+          setAddresses(mappedAddresses);
+          setSelectedAddress(
+            mappedAddresses.find((a) => a.isDefault) ?? mappedAddresses[0],
+          );
+        }
+
+        if (
+          ordersRes.status === 'fulfilled' &&
+          ordersRes.value &&
+          ordersRes.value.data.length > 0
+        ) {
+          console.log('[HomeScreen] GET /orders (Order Again raw) ->', ordersRes.value.data);
+          const previews = await Promise.allSettled(
+            ordersRes.value.data.slice(0, 3).map((order) => ordersApi.getReorderPreview(order.id)),
+          );
+          if (!active) {
+            return;
+          }
+          const seenProductIds = new Set<string>();
+          const orderItems: typeof ORDER_AGAIN = [];
+          for (const previewResult of previews) {
+            if (previewResult.status !== 'fulfilled') continue;
+            const preview = previewResult.value;
+            for (const line of preview.lines || []) {
+              if (!line.available || seenProductIds.has(line.productId)) continue;
+              seenProductIds.add(line.productId);
+              const pricePaise = line.product?.price ?? 0;
+              const mrpPaise = line.product?.mrp ?? pricePaise;
+              orderItems.push({
+                id: line.productId,
+                name: line.name,
+                size: line.unit || '1 pc',
+                price: formatPaiseToRupees(pricePaise),
+                originalPrice: formatPaiseToRupees(mrpPaise),
+                image: resolveOrderItemImage(line.image || line.product?.images?.[0]),
+                vendorId: preview.store?.id,
+                store: preview.store
+                  ? {
+                      id: preview.store.id,
+                      storeName: preview.store.storeName,
+                      slug: preview.store.slug,
+                    }
+                  : undefined,
+              } as (typeof ORDER_AGAIN)[number]);
+            }
+          }
+          if (orderItems.length > 0) {
+            const orderAgainList = orderItems.slice(0, 6);
+            console.log('[HomeScreen] Order Again products ->', orderAgainList);
+            setOrderAgainProducts(orderAgainList);
+          }
+        }
+      } finally {
+        if (active) {
+          setIsLoading(false);
+        }
+      }
+    };
+
+    loadHomeData();
+    const unsub = navigation?.addListener?.('focus', loadHomeData);
+    return () => {
+      active = false;
+      if (typeof unsub === 'function') unsub();
+    };
+  }, [isCustomer, navigation]);
+
+  useEffect(() => {
+    if (isLoading) return;
+    console.log('[HomeScreen] Rendered Best Deal:', bestDeals);
+    console.log('[HomeScreen] Rendered Near by you:', nearbyProducts);
+    console.log('[HomeScreen] Rendered Order Again:', orderAgainProducts);
+  }, [isLoading, bestDeals, nearbyProducts, orderAgainProducts]);
+
+  // Auto-scroll Banners cleanly while pausing during user drag
   useEffect(() => {
     if (isLoading) return;
 
     const interval = setInterval(() => {
-      setActiveBannerIndex((prevIndex) => {
-        const nextIndex = (prevIndex + 1) % OFFERS.length;
-        bannerListRef.current?.scrollToIndex({
-          index: nextIndex,
-          animated: true,
-        });
-        return nextIndex;
+      if (isBannerInteractingRef.current) return;
+      const nextIndex = (activeBannerIndexRef.current + 1) % OFFERS.length;
+      activeBannerIndexRef.current = nextIndex;
+      bannerListRef.current?.scrollToIndex({
+        index: nextIndex,
+        animated: true,
       });
-    }, 3500); // Scrolls every 3.5 seconds
+    }, 4500);
 
     return () => clearInterval(interval);
   }, [isLoading]);
+
+  const handleSelectBanner = useCallback((index: number) => {
+    activeBannerIndexRef.current = index;
+    bannerListRef.current?.scrollToIndex({
+      index,
+      animated: true,
+    });
+  }, []);
 
   useEffect(() => {
     if (showAddressDropdown) {
@@ -219,7 +374,7 @@ const HomeScreen = ({ navigation }: any) => {
         }),
       ]).start();
     }
-  }, [showAddressDropdown]);
+  }, [dropdownAnim, dropdownScale, showAddressDropdown]);
 
   const insets = useSafeAreaInsets();
 
@@ -233,16 +388,148 @@ const HomeScreen = ({ navigation }: any) => {
   const handleSelectAddress = (addr: typeof SAVED_ADDRESSES[0]) => {
     setSelectedAddress(addr);
     setShowAddressDropdown(false);
-  };
-
-  const onBannerScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const slideWidth = event.nativeEvent.layoutMeasurement.width;
-    const offset = event.nativeEvent.contentOffset.x;
-    const index = Math.round(offset / slideWidth);
-    if (index >= 0 && index < OFFERS.length) {
-      setActiveBannerIndex(index);
+    if (isAuthenticated && addr.id) {
+      addressApi.updateAddress(addr.id, { isDefault: true }).catch(() => {});
     }
   };
+
+  const onBannerScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const slideWidth = event.nativeEvent.layoutMeasurement.width;
+    if (!slideWidth) {
+      return;
+    }
+    const offset = event.nativeEvent.contentOffset.x;
+    const index = Math.round(offset / slideWidth);
+    if (
+      index >= 0 &&
+      index < OFFERS.length &&
+      activeBannerIndexRef.current !== index
+    ) {
+      activeBannerIndexRef.current = index;
+    }
+  }, []);
+
+  const onBannerScrollEvent = useMemo(
+    () =>
+      Animated.event(
+        [{ nativeEvent: { contentOffset: { x: scrollX } } }],
+        { useNativeDriver: true, listener: onBannerScroll },
+      ),
+    [onBannerScroll, scrollX],
+  );
+  const onBannerMomentumScrollEnd = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      isBannerInteractingRef.current = false;
+      onBannerScroll(event);
+    },
+    [onBannerScroll],
+  );
+  const onBannerScrollBeginDrag = useCallback(() => {
+    isBannerInteractingRef.current = true;
+  }, []);
+  const onBannerScrollEndDrag = useCallback(() => {
+    isBannerInteractingRef.current = false;
+  }, []);
+  const getBannerItemLayout = useCallback(
+    (_data: ArrayLike<(typeof OFFERS)[number]> | null | undefined, index: number) => ({
+      length: width,
+      offset: width * index,
+      index,
+    }),
+    [],
+  );
+  const getOfferKey = useCallback((item: (typeof OFFERS)[number]) => item.id, []);
+  const renderOffer = useCallback(
+    ({ item, index }: ListRenderItemInfo<(typeof OFFERS)[number]>) => {
+      const inputRange = [
+        (index - 1) * width,
+        index * width,
+        (index + 1) * width,
+      ];
+      const scale = scrollX.interpolate({
+        inputRange,
+        outputRange: [0.95, 1, 0.95],
+        extrapolate: 'clamp',
+      });
+      const opacity = scrollX.interpolate({
+        inputRange,
+        outputRange: [0.85, 1, 0.85],
+        extrapolate: 'clamp',
+      });
+      const imageParallax = scrollX.interpolate({
+        inputRange,
+        outputRange: [-16, 0, 16],
+        extrapolate: 'clamp',
+      });
+      const textParallax = scrollX.interpolate({
+        inputRange,
+        outputRange: [14, 0, -14],
+        extrapolate: 'clamp',
+      });
+
+      return (
+        <View style={{ width, alignItems: 'center' }}>
+          <Animated.View
+            style={[
+              styles.bannerCard,
+              { opacity, transform: [{ scale }] },
+            ]}
+          >
+            <TouchableOpacity
+              activeOpacity={0.92}
+              style={{ flex: 1 }}
+              onPress={() =>
+                navigation.navigate('ProductListScreen', {
+                  title: item.title,
+                  aisleKey: item.aisleKey,
+                })
+              }
+            >
+              <Animated.Image
+                source={{ uri: item.image }}
+                style={[
+                  styles.bannerImage,
+                  { transform: [{ scale: 1.12 }, { translateX: imageParallax }] },
+                ]}
+                resizeMode="cover"
+              />
+              <View style={styles.bannerOverlay}>
+                <Animated.View style={{ transform: [{ translateX: textParallax }] }}>
+                  <View style={styles.bannerTopRow}>
+                    <View style={styles.bannerTag}>
+                      <LocalizedText style={styles.bannerTagText}>{item.badge}</LocalizedText>
+                    </View>
+                    <View style={styles.bannerCtaPill}>
+                      <LocalizedText style={styles.bannerCtaText}>Shop Now</LocalizedText>
+                      <Icon name="arrow-right" size={11} color="#1A632C" />
+                    </View>
+                  </View>
+                  <LocalizedText style={styles.bannerTitle}>{item.title}</LocalizedText>
+                  <LocalizedText style={styles.bannerSubtitle} numberOfLines={2}>
+                    {item.subtitle}
+                  </LocalizedText>
+                  <View style={styles.bannerCodeRow}>
+                    <Icon name="tag" size={11} color="#b9ef5b" />
+                    <LocalizedText style={styles.bannerCodeText}>
+                      {`Use code: ${item.couponCode}`}
+                    </LocalizedText>
+                  </View>
+                </Animated.View>
+              </View>
+            </TouchableOpacity>
+          </Animated.View>
+        </View>
+      );
+    },
+    [navigation, scrollX],
+  );
+
+  const renderEmptySection = (iconName: React.ComponentProps<typeof Icon>['name'], message: string) => (
+    <View style={styles.emptySectionCard}>
+      <Icon name={iconName} size={18} color="#258B3E" style={styles.emptySectionIcon} />
+      <LocalizedText style={styles.emptySectionText}>{message}</LocalizedText>
+    </View>
+  );
 
   if (isLoading) {
     return <HomeSkeleton />;
@@ -251,7 +538,13 @@ const HomeScreen = ({ navigation }: any) => {
   return (
     <View style={[styles.rootContainer, { backgroundColor: isHeaderLanded ? '#258B3E' : '#ffffff' }]}>
       <StatusBar barStyle={isHeaderLanded ? 'light-content' : 'dark-content'} />
-      <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: 92 + insets.bottom },
+        ]}
+        showsVerticalScrollIndicator={false}
+      >
 
         {/* Curved Green Header */}
         <Animated.View style={[styles.curvedHeader, { paddingTop: insets.top + 8 }, headerStyle]}>
@@ -288,9 +581,9 @@ const HomeScreen = ({ navigation }: any) => {
             >
               <View style={styles.cartButton}>
                 <Icon name="shopping-bag" size={20} color="#1a1a1a" />
-                <View style={styles.cartBadge}>
-                  <LocalizedText style={styles.cartBadgeText}>2</LocalizedText>
-                </View>
+                <Animated.View style={[styles.cartBadge, { transform: [{ scale: cartBadgeScale }] }]}>
+                  <LocalizedText style={styles.cartBadgeText}>{String(itemCount)}</LocalizedText>
+                </Animated.View>
               </View>
             </TouchableOpacity>
           </View>
@@ -308,7 +601,7 @@ const HomeScreen = ({ navigation }: any) => {
             <TouchableOpacity
               style={styles.filterButton}
               activeOpacity={0.85}
-              onPress={() => navigation.navigate('SearchAndFilterScreen')}
+              onPress={() => navigation.navigate('SearchAndFilterScreen', { openFilters: true })}
             >
               <Icon name="sliders" size={18} color="#258B3E" />
             </TouchableOpacity>
@@ -323,60 +616,57 @@ const HomeScreen = ({ navigation }: any) => {
               data={OFFERS}
               horizontal
               pagingEnabled
+              decelerationRate="fast"
+              snapToInterval={width}
+              snapToAlignment="center"
+              disableIntervalMomentum
+              initialNumToRender={OFFERS.length}
+              maxToRenderPerBatch={OFFERS.length}
+              windowSize={OFFERS.length}
+              removeClippedSubviews={false}
               showsHorizontalScrollIndicator={false}
-              onScroll={Animated.event(
-                [{ nativeEvent: { contentOffset: { x: scrollX } } }],
-                { useNativeDriver: false, listener: onBannerScroll }
-              )}
+              onScroll={onBannerScrollEvent}
+              onScrollBeginDrag={onBannerScrollBeginDrag}
+              onScrollEndDrag={onBannerScrollEndDrag}
+              onMomentumScrollEnd={onBannerMomentumScrollEnd}
               scrollEventThrottle={16}
-              getItemLayout={(_, index) => ({
-                length: width,
-                offset: width * index,
-                index,
-              })}
-              keyExtractor={(item) => item.id}
-              renderItem={({ item, index }) => {
-                const inputRange = [
-                  (index - 1) * width,
-                  index * width,
-                  (index + 1) * width,
-                ];
-                const scale = scrollX.interpolate({
-                  inputRange,
-                  outputRange: [0.93, 1, 0.93],
-                  extrapolate: 'clamp',
-                });
-
-                return (
-                  <View style={{ width: width, alignItems: 'center' }}>
-                    <Animated.View style={[styles.bannerCard, { transform: [{ scale }] }]}>
-                      <TouchableOpacity
-                        activeOpacity={0.9}
-                        style={{ flex: 1 }}
-                        onPress={() => {
-                          navigation.navigate('ProductListScreen', { title: item.title });
-                        }}
-                      >
-                        <Image source={{ uri: item.image }} style={styles.bannerImage} resizeMode="cover" />
-                        <View style={styles.bannerOverlay}>
-                          <View style={styles.bannerTag}>
-                            <LocalizedText style={styles.bannerTagText}>LIMITED OFFER</LocalizedText>
-                          </View>
-                          <LocalizedText style={styles.bannerTitle}>{item.title}</LocalizedText>
-                          <LocalizedText style={styles.bannerSubtitle}>{item.subtitle}</LocalizedText>
-                        </View>
-                      </TouchableOpacity>
-                    </Animated.View>
-                  </View>
-                );
-              }}
+              getItemLayout={getBannerItemLayout}
+              keyExtractor={getOfferKey}
+              renderItem={renderOffer}
             />
 
-            {/* Animated Pagination Dots */}
+            {/* Native-driver Sliding Pagination Indicator */}
             <View style={styles.paginationContainer}>
-              {OFFERS.map((_, index) => (
-                <PaginationDot key={index} active={activeBannerIndex === index} />
-              ))}
+              <View style={styles.paginationTrack}>
+                {OFFERS.map((_, index) => (
+                  <TouchableOpacity
+                    key={index}
+                    onPress={() => handleSelectBanner(index)}
+                    hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+                    activeOpacity={0.8}
+                    style={styles.paginationDotHit}
+                  >
+                    <View style={styles.paginationDot} />
+                  </TouchableOpacity>
+                ))}
+                <Animated.View
+                  pointerEvents="none"
+                  style={[
+                    styles.paginationActivePill,
+                    {
+                      transform: [
+                        {
+                          translateX: scrollX.interpolate({
+                            inputRange: OFFERS.map((_, i) => i * width),
+                            outputRange: OFFERS.map((_, i) => i * 16),
+                            extrapolate: 'clamp',
+                          }),
+                        },
+                      ],
+                    },
+                  ]}
+                />
+              </View>
             </View>
           </View>
         </AnimatedSectionWrapper>
@@ -388,7 +678,7 @@ const HomeScreen = ({ navigation }: any) => {
             onPress={() => {
               navigation.navigate('CategoryListScreen', {
                 title: 'All Categories',
-                products: CATEGORIES,
+                products: categories,
               });
             }}
           >
@@ -396,8 +686,11 @@ const HomeScreen = ({ navigation }: any) => {
           </TouchableOpacity>
         </View>
 
+        {categories.length === 0 ? (
+          renderEmptySection('grid', 'No categories found')
+        ) : (
         <View style={styles.categoryGrid}>
-          {CATEGORIES.slice(0, 8).map((item, index) => (
+          {categories.slice(0, 8).map((item, index) => (
             <Animated.View
               key={item.id}
               style={[styles.categoryItemWrapper, getCategoryStyle(index)]}
@@ -408,6 +701,7 @@ const HomeScreen = ({ navigation }: any) => {
                 onPress={() => {
                   navigation.navigate('ProductListScreen', {
                     title: item.name.replace('\n', ' '),
+                    aisleKey: item.aisleKey,
                   });
                 }}
               >
@@ -419,6 +713,7 @@ const HomeScreen = ({ navigation }: any) => {
             </Animated.View>
           ))}
         </View>
+        )}
 
         {/* Best Deal */}
         <AnimatedSectionWrapper animStyle={getSectionStyle(1)}>
@@ -428,18 +723,22 @@ const HomeScreen = ({ navigation }: any) => {
               onPress={() => {
                 navigation.navigate('ProductListScreen', {
                   title: 'Best Deal',
-                  products: BEST_DEALS,
+                  products: bestDeals,
                 });
               }}
             >
               <LocalizedText style={styles.seeAllText}>See All</LocalizedText>
             </TouchableOpacity>
           </View>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.horizontalList}>
-            {BEST_DEALS.map((item) => (
-              <SharedProductCard key={item.id} item={item} />
-            ))}
-          </ScrollView>
+          {bestDeals.length === 0 ? (
+            renderEmptySection('percent', 'No best deal products found')
+          ) : (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.horizontalList}>
+              {bestDeals.map((item) => (
+                <SharedProductCard key={item.id} item={item} />
+              ))}
+            </ScrollView>
+          )}
         </AnimatedSectionWrapper>
 
         {/* Near by you */}
@@ -450,18 +749,22 @@ const HomeScreen = ({ navigation }: any) => {
               onPress={() => {
                 navigation.navigate('ProductListScreen', {
                   title: 'Near By You',
-                  products: NEARBY,
+                  products: nearbyProducts,
                 });
               }}
             >
               <LocalizedText style={styles.seeAllText}>See All</LocalizedText>
             </TouchableOpacity>
           </View>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.horizontalList}>
-            {NEARBY.map((item) => (
-              <SharedProductCard key={item.id} item={item} />
-            ))}
-          </ScrollView>
+          {nearbyProducts.length === 0 ? (
+            renderEmptySection('map-pin', 'No nearby products found')
+          ) : (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.horizontalList}>
+              {nearbyProducts.map((item) => (
+                <SharedProductCard key={item.id} item={item} />
+              ))}
+            </ScrollView>
+          )}
         </AnimatedSectionWrapper>
 
         {/* Order Again */}
@@ -472,18 +775,22 @@ const HomeScreen = ({ navigation }: any) => {
               onPress={() => {
                 navigation.navigate('ProductListScreen', {
                   title: 'Order Again',
-                  products: ORDER_AGAIN,
+                  products: orderAgainProducts,
                 });
               }}
             >
               <LocalizedText style={styles.seeAllText}>See All</LocalizedText>
             </TouchableOpacity>
           </View>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.horizontalList}>
-            {ORDER_AGAIN.map((item) => (
-              <SharedProductCard key={item.id} item={item} />
-            ))}
-          </ScrollView>
+          {orderAgainProducts.length === 0 ? (
+            renderEmptySection('rotate-ccw', 'No products found to order again')
+          ) : (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.horizontalList}>
+              {orderAgainProducts.map((item) => (
+                <SharedProductCard key={item.id} item={item} />
+              ))}
+            </ScrollView>
+          )}
         </AnimatedSectionWrapper>
 
         <View style={{ height: 20 }} />
@@ -521,7 +828,7 @@ const HomeScreen = ({ navigation }: any) => {
                 <View style={styles.dropdownArrow} />
                 <LocalizedText style={styles.dropdownTitle}>Select Delivery Address</LocalizedText>
 
-                {SAVED_ADDRESSES.map((addr) => {
+                {addresses.map((addr) => {
                   const isSelected = selectedAddress.id === addr.id;
                   return (
                     <TouchableOpacity
@@ -720,16 +1027,16 @@ const styles = StyleSheet.create({
   },
   bannerCard: {
     width: BANNER_WIDTH,
-    height: 150,
-    borderRadius: 20,
+    height: 158,
+    borderRadius: 22,
     overflow: 'hidden',
-    backgroundColor: '#f0f0f0',
+    backgroundColor: '#1A632C',
     position: 'relative',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.12,
-    shadowRadius: 6,
-    elevation: 4,
+    shadowColor: '#0f3d1a',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.16,
+    shadowRadius: 10,
+    elevation: 6,
   },
   bannerImage: {
     width: '100%',
@@ -738,22 +1045,42 @@ const styles = StyleSheet.create({
   },
   bannerOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.38)',
+    backgroundColor: 'rgba(10, 26, 15, 0.54)',
     padding: 18,
     justifyContent: 'flex-end',
   },
+  bannerTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
   bannerTag: {
     backgroundColor: '#258B3E',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 7,
     alignSelf: 'flex-start',
-    marginBottom: 6,
   },
   bannerTagText: {
     fontSize: 9,
     fontFamily: 'Poppins-Bold',
     color: '#ffffff',
+    letterSpacing: 0.5,
+  },
+  bannerCtaPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(255, 255, 255, 0.94)',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 14,
+  },
+  bannerCtaText: {
+    fontSize: 10,
+    fontFamily: 'Poppins-Bold',
+    color: '#1A632C',
   },
   bannerTitle: {
     fontSize: 18,
@@ -764,7 +1091,23 @@ const styles = StyleSheet.create({
   bannerSubtitle: {
     fontSize: 12,
     fontFamily: 'Poppins-Regular',
-    color: 'rgba(255,255,255,0.88)',
+    color: 'rgba(255,255,255,0.9)',
+  },
+  bannerCodeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 8,
+    gap: 5,
+    alignSelf: 'flex-start',
+    backgroundColor: 'rgba(15, 42, 24, 0.72)',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 10,
+  },
+  bannerCodeText: {
+    fontSize: 10,
+    fontFamily: 'Poppins-SemiBold',
+    color: '#b9ef5b',
   },
   paginationContainer: {
     flexDirection: 'row',
@@ -772,10 +1115,31 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginTop: 10,
   },
+  paginationTrack: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    position: 'relative',
+  },
+  paginationDotHit: {
+    width: 16,
+    height: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   paginationDot: {
-    height: 6,
-    borderRadius: 3,
-    marginHorizontal: 3,
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    backgroundColor: 'rgba(37, 139, 62, 0.28)',
+  },
+  paginationActivePill: {
+    position: 'absolute',
+    left: -3,
+    top: 4.5,
+    width: 22,
+    height: 7,
+    borderRadius: 3.5,
+    backgroundColor: '#258B3E',
   },
 
   // ===== Sections =====
@@ -796,6 +1160,27 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontFamily: 'Poppins-Medium',
     color: '#258B3E',
+  },
+  emptySectionCard: {
+    marginHorizontal: 20,
+    marginBottom: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderRadius: 14,
+    backgroundColor: '#f6faf7',
+    borderWidth: 1,
+    borderColor: '#e4efe7',
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  emptySectionIcon: {
+    marginRight: 10,
+  },
+  emptySectionText: {
+    flex: 1,
+    fontSize: 13,
+    fontFamily: 'Poppins-Regular',
+    color: '#5e6860',
   },
   categoryGrid: {
     flexDirection: 'row',

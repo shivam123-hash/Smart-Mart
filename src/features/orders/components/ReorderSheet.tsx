@@ -15,48 +15,22 @@ interface OrderItem {
   qty: number;
   price: string;
   image: string;
+  store?: { id: string; storeName: string; slug: string };
 }
 
 interface Props {
   visible: boolean;
   onClose: () => void;
-  orderId?: string;
-  items?: OrderItem[];
+  orderId: string;
+  items: OrderItem[];
   onConfirm: (items: OrderItem[]) => void;
 }
-
-const DEFAULT_ITEMS: OrderItem[] = [
-  {
-    id: '1',
-    name: 'Surf Excel Easy Wash Detergent Powder',
-    size: '1 kg',
-    qty: 1,
-    price: '₹12',
-    image: 'https://cdn-icons-png.flaticon.com/512/2553/2553691.png',
-  },
-  {
-    id: '2',
-    name: 'Fortune Arhar Dal (Toor Dal)',
-    size: '1 kg',
-    qty: 2,
-    price: '₹10',
-    image: 'https://cdn-icons-png.flaticon.com/512/2553/2553609.png',
-  },
-  {
-    id: '3',
-    name: 'Fresh Apples (Fuji)',
-    size: '1 kg',
-    qty: 1,
-    price: '₹4',
-    image: 'https://cdn-icons-png.flaticon.com/512/3194/3194591.png',
-  },
-];
 
 const ReorderSheet = ({
   visible,
   onClose,
-  orderId = 'ORD-78421',
-  items = DEFAULT_ITEMS,
+  orderId,
+  items,
   onConfirm,
 }: Props) => {
   const insets = useSafeAreaInsets();

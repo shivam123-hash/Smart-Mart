@@ -22,7 +22,7 @@ export const useHomeEntranceAnimation = (
   categoryCount: number = 8,
   topInset: number = 47
 ): UseHomeEntranceAnimationResult => {
-  const initialHeaderY = -(topInset + 200);
+  const initialHeaderY = -(topInset + 90);
 
   // Status bar & background color trigger (switches to green once header sweeps down)
   const [isHeaderLanded, setIsHeaderLanded] = useState(false);
@@ -53,71 +53,70 @@ export const useHomeEntranceAnimation = (
       headerOpacity.setValue(0);
       categoryAnims.forEach((cat) => {
         cat.opacity.setValue(0);
-        cat.translateX.setValue(75);
+        cat.translateX.setValue(36);
       });
       feedSections.forEach((sec) => {
         sec.opacity.setValue(0);
-        sec.translateY.setValue(40);
+        sec.translateY.setValue(20);
       });
 
-      // Switch status bar to light-content right as the green header swoops into view (~240ms)
       const landTimer = setTimeout(() => {
         setIsHeaderLanded(true);
-      }, 240);
+      }, 140);
 
-      // 1. Header Animation (Smooth gliding descent from above the screen: ~720ms, +0.36s slower)
+      // 1. Header Animation (Smooth ease-out glide)
       Animated.parallel([
         Animated.timing(headerSlideY, {
           toValue: 0,
-          duration: 720,
-          easing: Easing.bezier(0.25, 0.1, 0.25, 1),
+          duration: 420,
+          easing: Easing.bezier(0.22, 1, 0.36, 1),
           useNativeDriver: true,
         }),
         Animated.timing(headerOpacity, {
           toValue: 1,
-          duration: 500,
+          duration: 320,
           useNativeDriver: true,
         }),
       ]).start();
 
-      // 2. Categories Horizontal Staggered Spring Animation (~360ms start delay)
+      // 2. Categories Horizontal Staggered Glide
       const catTimer = setTimeout(() => {
         const categoryAnimations = categoryAnims.map((cat) =>
           Animated.parallel([
-            Animated.spring(cat.translateX, {
+            Animated.timing(cat.translateX, {
               toValue: 0,
-              friction: 8,
-              tension: 32,
+              duration: 360,
+              easing: Easing.bezier(0.22, 1, 0.36, 1),
               useNativeDriver: true,
             }),
             Animated.timing(cat.opacity, {
               toValue: 1,
-              duration: 520,
+              duration: 300,
               useNativeDriver: true,
             }),
           ])
         );
 
-        Animated.stagger(65, categoryAnimations).start();
-      }, 360);
+        Animated.stagger(36, categoryAnimations).start();
+      }, 110);
 
-      // 3. Staggered Feed Sections (Slide up gently: ~680ms, +0.32s slower)
+      // 3. Staggered Feed Sections (Smooth slide up)
       const sectionTimers = feedSections.map((section, idx) => {
         return setTimeout(() => {
           Animated.parallel([
             Animated.timing(section.translateY, {
               toValue: 0,
-              duration: 680,
-              easing: Easing.out(Easing.cubic),
+              duration: 380,
+              easing: Easing.bezier(0.22, 1, 0.36, 1),
               useNativeDriver: true,
             }),
             Animated.timing(section.opacity, {
               toValue: 1,
-              duration: 520,
+              duration: 300,
               useNativeDriver: true,
             }),
           ]).start();
-        }, 520 + idx * 160);
+        }, 160 + idx * 80);
       });
 
       return () => {
