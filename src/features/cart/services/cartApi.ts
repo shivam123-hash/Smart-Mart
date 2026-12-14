@@ -198,4 +198,11 @@ export const cartApi = {
       input,
     );
   },
+
+  cancelPayment(orderId: string): Promise<{ status: string }> {
+    return apiClient.post<{ status: string }>(
+      `/payments/${encodeURIComponent(orderId)}/cancel`,
+      {},
+    );
+  },
 };

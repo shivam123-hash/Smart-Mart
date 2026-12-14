@@ -10,7 +10,7 @@ import ReorderSheet from '../components/ReorderSheet';
 import { useCart } from '../../cart/context/CartContext';
 import { useAuth } from '../../auth/context/AuthContext';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
-import { ApiError } from '../../../shared/api/apiClient';
+import { getApiErrorMessage } from '../../../shared/api/apiClient';
 import { formatPaiseToRupees } from '../../home/services/homeApi';
 import {
     ordersApi,
@@ -74,8 +74,7 @@ const OrderDetailsScreen = ({ route, navigation }: any) => {
             const data = await ordersApi.getOrderDetail(targetOrderId);
             setDetail(data);
         } catch (error) {
-            const msg = error instanceof ApiError ? error.message : 'Unable to load order details';
-            showToast(msg, 'error');
+            showToast(getApiErrorMessage(error, 'Unable to load order details.'), 'error');
         }
     }, [isCustomer, targetOrderId, showToast]);
 
@@ -212,8 +211,7 @@ const OrderDetailsScreen = ({ route, navigation }: any) => {
             setShowRate(false);
             showToast('Thanks for rating your order!', 'success');
         } catch (error) {
-            const msg = error instanceof ApiError ? error.message : 'Could not submit rating';
-            showToast(msg, 'error');
+            showToast(getApiErrorMessage(error, 'Could not submit your rating.'), 'error');
         }
     };
 
@@ -235,7 +233,11 @@ const OrderDetailsScreen = ({ route, navigation }: any) => {
                 store: preview.store ?? undefined,
             }));
             setReorderItems(mappedLines.length > 0 ? mappedLines : items);
-        } catch {
+        } catch (error) {
+            showToast(
+                `Could not load current reorder availability. ${getApiErrorMessage(error)} Showing the saved order items instead.`,
+                'error',
+            );
             setReorderItems(items);
         }
         setShowReorder(true);
@@ -256,12 +258,22 @@ const OrderDetailsScreen = ({ route, navigation }: any) => {
                     onPress: async () => {
                         setCancelling(true);
                         try {
-                            const updated = await ordersApi.cancelOrder(targetOrderId, 'Cancelled by customer');
-                            setDetail(updated);
+                            const result = await ordersApi.cancelOrder(targetOrderId, 'Cancelled by customer');
+                            setDetail((current) =>
+                                current
+                                    ? {
+                                        ...current,
+                                        status: result.status,
+                                        payment: result.payment,
+                                        statusHistory: result.statusHistory,
+                                        cancellation: result.cancellation,
+                                        canCancel: false,
+                                    }
+                                    : current,
+                            );
                             showToast('Order cancelled successfully', 'success');
                         } catch (error) {
-                            const msg = error instanceof ApiError ? error.message : 'Could not cancel order';
-                            showToast(msg, 'error');
+                            showToast(getApiErrorMessage(error, 'Could not cancel the order.'), 'error');
                         } finally {
                             setCancelling(false);
                         }

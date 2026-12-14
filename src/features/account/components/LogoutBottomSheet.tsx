@@ -74,7 +74,7 @@ const LogoutBottomSheet = ({
         }),
       ]).start();
     }
-  }, [visible]);
+  }, [backdropAnim, iconAnim, slideAnim, visible]);
 
   const handleClose = () => {
     if (!loading) onClose();

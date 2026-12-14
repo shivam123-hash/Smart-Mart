@@ -1,12 +1,16 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useCallback, useState, useRef, useEffect } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import { View, StyleSheet, ScrollView, StatusBar, Animated, Easing } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import LogoutBottomSheet from '../components/LogoutBottomSheet';
 import { useAuth } from '../../auth/context/AuthContext';
 import { useCart } from '../../cart/context/CartContext';
+import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
+import { getApiErrorMessage } from '../../../shared/api/apiClient';
+import { profileApi } from '../services/profileApi';
 
 const APP_VERSION = '1.0.0';
 
@@ -67,7 +71,8 @@ const MENU_ITEMS = [
 
 const ProfileScreen = ({ navigation }: any) => {
     const insets = useSafeAreaInsets();
-    const { user: authUser, logout } = useAuth();
+    const { user: authUser, logout, isAuthenticated, refreshProfile } = useAuth();
+    const { showToast } = useFeedback();
 
     const user = {
         name: authUser?.name ?? '',
@@ -78,6 +83,29 @@ const ProfileScreen = ({ navigation }: any) => {
 
     const [showLogout, setShowLogout] = useState(false);
     const [loggingOut, setLoggingOut] = useState(false);
+
+    useFocusEffect(
+        useCallback(() => {
+            if (!isAuthenticated) return undefined;
+            let active = true;
+            profileApi
+                .getProfile()
+                .then((profile) => {
+                    if (active) void refreshProfile(profile);
+                })
+                .catch((error) => {
+                    if (active) {
+                        showToast(
+                            getApiErrorMessage(error, 'Could not refresh your profile.'),
+                            'error',
+                        );
+                    }
+                });
+            return () => {
+                active = false;
+            };
+        }, [isAuthenticated, refreshProfile, showToast]),
+    );
 
     // Animations
     const headerAnim = useRef(new Animated.Value(0)).current;
@@ -118,7 +146,7 @@ const ProfileScreen = ({ navigation }: any) => {
             delay: 550,
             useNativeDriver: true,
         }).start();
-    }, []);
+    }, [headerAnim, logoutAnim, menuAnims, profileAnim]);
 
     const handleMenuPress = (id: string) => {
         const route = MENU_ROUTES[id];

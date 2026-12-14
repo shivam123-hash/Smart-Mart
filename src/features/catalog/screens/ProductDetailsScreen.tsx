@@ -1,10 +1,11 @@
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect, useMemo } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import { View, StyleSheet, ScrollView, Image, Dimensions, FlatList, Animated, Platform } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { getApiErrorMessage } from '../../../shared/api/apiClient';
+import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
 import Icon from '@react-native-vector-icons/feather';
-import { getProductReviews } from '../data/productReviews';
 import { useSharedTransition } from '../../../shared/components/sharedTransition';
 import { useCart } from '../../cart/context/CartContext';
 import { useAuth } from '../../auth/context/AuthContext';
@@ -19,7 +20,7 @@ import {
 const { width } = Dimensions.get('window');
 
 const ProductDetailsScreen = ({ route, navigation }: any) => {
-  const initialItem = route.params?.item || {};
+  const initialItem = useMemo(() => route.params?.item || {}, [route.params?.item]);
   const [item, setItem] = useState<any>(initialItem);
   const [productReviews, setProductReviews] = useState<any[]>([]);
   const [reviewSummary, setReviewSummary] = useState<{ average: number; count: number } | null>(
@@ -42,6 +43,7 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
   const { openProduct } = useSharedTransition();
   const { addProduct, itemCount } = useCart();
   const { isAuthenticated } = useAuth();
+  const { showToast } = useFeedback();
   const { isFavorite: isProductFavorite, toggleFavorite } = useWishlist();
   const isFavorite = isProductFavorite(item?.id);
   const detailsLayoutY = useRef(0);
@@ -52,6 +54,7 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
   useEffect(() => {
     setItem(initialItem);
     setProductReviews([]);
+    setReviewSummary(null);
   }, [initialItem]);
 
   useEffect(() => {
@@ -94,6 +97,12 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
             })
             .catch((err) => {
               console.warn('[ProductDetails] similar products error ->', err);
+              if (active) {
+                showToast(
+                  `Could not load similar products. ${getApiErrorMessage(err)}`,
+                  'error',
+                );
+              }
             });
         }
       } else {
@@ -103,12 +112,22 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
       if (reviewsRes.status === 'fulfilled') {
         console.log('[ProductDetails] GET /products/:id/reviews ->', reviewsRes.value);
         const page = reviewsRes.value;
-        if (page.summary && page.summary.count > 0) {
-          setReviewSummary(page.summary);
-        }
+        setReviewSummary(page.summary);
         setProductReviews(page.data.map(mapReviewRow));
       } else {
         console.warn('[ProductDetails] GET /products/:id/reviews failed ->', reviewsRes.reason);
+      }
+
+      const failures = [
+        detailRes.status === 'rejected'
+          ? `Product details: ${getApiErrorMessage(detailRes.reason)}`
+          : null,
+        reviewsRes.status === 'rejected'
+          ? `Reviews: ${getApiErrorMessage(reviewsRes.reason)}`
+          : null,
+      ].filter((message): message is string => message !== null);
+      if (failures.length > 0) {
+        showToast(failures.join(' '), 'error');
       }
     };
 
@@ -116,7 +135,7 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
     return () => {
       active = false;
     };
-  }, [initialItem?.id, isAuthenticated]);
+  }, [initialItem, isAuthenticated, showToast]);
 
   useEffect(() => {
     Animated.spring(bottomBarAnim, {
@@ -179,7 +198,7 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
   const openSimilarProduct = (product: any) => {
     similarCardRefs.current[product.id]?.measureInWindow((x, y, cardWidth, cardHeight) => {
       openProduct(
-        { ...product, reviews: getProductReviews(product) },
+        product,
         { x, y, width: cardWidth, height: cardHeight },
       );
     });
@@ -586,41 +605,60 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
 
           {/* Similar Products */}
           <LocalizedText style={styles.sectionTitle}>Similar Products</LocalizedText>
-          <View style={styles.similarProductsGrid}>
-            {similarProducts.map(prod => (
-              <View
-                key={prod.id} 
-                ref={(ref) => {
-                  similarCardRefs.current[prod.id] = ref;
-                }}
-                collapsable={false}
-                style={styles.similarCard}
-              >
-                <TouchableOpacity style={styles.favoriteIcon}>
-                  <Icon name="heart" size={18} color="#1a1a1a" />
-                </TouchableOpacity>
-                <TouchableOpacity
-                  activeOpacity={0.9}
-                  onPress={() => openSimilarProduct(prod)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`View ${prod.name}`}
+          {similarProducts.length === 0 ? (
+            <LocalizedText style={styles.emptyReviewsText}>No similar products found</LocalizedText>
+          ) : (
+            <View style={styles.similarProductsGrid}>
+              {similarProducts.map(prod => (
+                <View
+                  key={prod.id}
+                  ref={(ref) => {
+                    similarCardRefs.current[prod.id] = ref;
+                  }}
+                  collapsable={false}
+                  style={styles.similarCard}
                 >
-                  <Image source={{ uri: prod.image }} style={styles.similarImage} resizeMode="contain" />
-                  <LocalizedText style={styles.similarName} numberOfLines={2}>{prod.name}</LocalizedText>
-                  <LocalizedText style={styles.similarSize}>{prod.size}</LocalizedText>
-                </TouchableOpacity>
-                <View style={styles.similarPriceRow}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                    <LocalizedText style={styles.similarCurrentPrice}>{prod.price}</LocalizedText>
-                    <LocalizedText style={styles.similarOriginalPrice}>{prod.originalPrice}</LocalizedText>
-                  </View>
-                  <TouchableOpacity style={styles.similarAddBtn} onPress={handleAddToCart}>
-                    <LocalizedText style={styles.similarAddBtnText}>Add</LocalizedText>
+                  <TouchableOpacity
+                    style={styles.favoriteIcon}
+                    onPress={() => toggleFavorite(prod)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Toggle favorite for ${prod.name}`}
+                  >
+                    <Icon
+                      name="heart"
+                      size={16}
+                      color={isProductFavorite(prod.id) ? '#ef4444' : '#1a1a1a'}
+                    />
                   </TouchableOpacity>
+                  <TouchableOpacity
+                    activeOpacity={0.9}
+                    onPress={() => openSimilarProduct(prod)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`View ${prod.name}`}
+                  >
+                    <View style={styles.similarImageBox}>
+                      <Image source={{ uri: prod.image }} style={styles.similarImage} resizeMode="cover" />
+                    </View>
+                    <LocalizedText style={styles.similarName} numberOfLines={2}>{prod.name}</LocalizedText>
+                    <LocalizedText style={styles.similarSize}>{prod.size}</LocalizedText>
+                  </TouchableOpacity>
+                  <View style={styles.similarPriceRow}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                      <LocalizedText style={styles.similarCurrentPrice}>{prod.price}</LocalizedText>
+                      <LocalizedText style={styles.similarOriginalPrice}>{prod.originalPrice}</LocalizedText>
+                    </View>
+                    <TouchableOpacity
+                      style={styles.similarAddBtn}
+                      onPress={() => addProduct(prod)}
+                      accessibilityRole="button"
+                    >
+                      <LocalizedText style={styles.similarAddBtnText}>Add</LocalizedText>
+                    </TouchableOpacity>
+                  </View>
                 </View>
-              </View>
-            ))}
-          </View>
+              ))}
+            </View>
+          )}
 
         </View>
       </ScrollView>
@@ -1145,24 +1183,46 @@ const styles = StyleSheet.create({
   },
   similarProductsGrid: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
   },
   similarCard: {
     width: '48%',
     backgroundColor: '#f8f8f8',
-    borderRadius: 20,
-    padding: 15,
+    borderRadius: 18,
+    padding: 12,
+    marginBottom: 12,
   },
   favoriteIcon: {
     position: 'absolute',
-    top: 15,
-    right: 15,
-    zIndex: 1,
+    top: 18,
+    right: 18,
+    zIndex: 2,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(255, 255, 255, 0.92)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.08,
+    shadowRadius: 4,
+    elevation: 2,
+  },
+  similarImageBox: {
+    width: '100%',
+    height: 96,
+    borderRadius: 12,
+    backgroundColor: '#ffffff',
+    overflow: 'hidden',
+    marginBottom: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   similarImage: {
     width: '100%',
-    height: 90,
-    marginBottom: 15,
+    height: '100%',
   },
   similarName: {
     fontSize: 14,

@@ -4,7 +4,8 @@ import { Animated, Dimensions, Image, Modal, Platform, ScrollView, StatusBar, St
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { getProductReviews, ProductReview } from '../data/productReviews';
+import { getApiErrorMessage } from '../../../shared/api/apiClient';
+import { ProductReview } from '../data/productReviews';
 import { mapReviewRow, productDetailApi } from '../services/productDetailApi';
 
 const { width } = Dimensions.get('window');
@@ -99,9 +100,15 @@ const ReviewsScreen = ({ navigation, route }: any) => {
   const insets = useSafeAreaInsets();
   const product = route?.params?.item ?? {};
   const productName = product.name ?? 'Product';
-  const [productReviews, setProductReviews] = useState<ProductReview[]>(() =>
-    Array.isArray(product?.reviews) ? product.reviews : [],
-  );
+  const reviewType = route?.params?.reviewType === 'store' ? 'store' : 'product';
+  const [productReviews, setProductReviews] = useState<ProductReview[]>([]);
+  const [reviewSummary, setReviewSummary] = useState<{
+    average: number;
+    count: number;
+  } | null>(product.summary ?? null);
+  const [reviewsError, setReviewsError] = useState<string | null>(null);
+  const [isLoadingReviews, setIsLoadingReviews] = useState(true);
+  const [retryCount, setRetryCount] = useState(0);
   const [selectedPhoto, setSelectedPhoto] = useState<string | null>(null);
   const headerEntrance = useRef(new Animated.Value(0)).current;
   const summaryEntrance = useRef(new Animated.Value(0)).current;
@@ -112,25 +119,40 @@ const ReviewsScreen = ({ navigation, route }: any) => {
 
   useEffect(() => {
     if (!product?.id) {
+      setReviewsError('This review page is missing a product or store identifier.');
+      setIsLoadingReviews(false);
       return;
     }
     let active = true;
-    productDetailApi
-      .getProductReviews(product.id, 50)
+    setProductReviews([]);
+    setReviewSummary(product.summary ?? null);
+    setReviewsError(null);
+    setIsLoadingReviews(true);
+    const request =
+      reviewType === 'store'
+        ? productDetailApi.getStoreReviews(product.id, 50)
+        : productDetailApi.getProductReviews(product.id, 50);
+    request
       .then((page) => {
         if (!active) {
           return;
         }
-        console.log('[ReviewsScreen] GET /products/:id/reviews ->', page);
         setProductReviews(page.data.map(mapReviewRow));
+        setReviewSummary(page.summary);
       })
       .catch((err) => {
-        console.warn('[ReviewsScreen] GET /products/:id/reviews failed ->', err);
+        console.warn(`[ReviewsScreen] GET ${reviewType} reviews failed ->`, err);
+        if (active) {
+          setReviewsError(getApiErrorMessage(err, 'Could not load reviews.'));
+        }
+      })
+      .finally(() => {
+        if (active) setIsLoadingReviews(false);
       });
     return () => {
       active = false;
     };
-  }, [product?.id]);
+  }, [product?.id, product?.summary, reviewType, retryCount]);
 
   useEffect(() => {
     const entrance = Animated.stagger(75, [
@@ -186,8 +208,11 @@ const ReviewsScreen = ({ navigation, route }: any) => {
     return () => animation.stop();
   }, [selectedPhoto, photoScale]);
 
+  const reviewCount = reviewSummary?.count ?? productReviews.length;
   const averageRating =
-    productReviews.length > 0
+    reviewSummary && reviewSummary.count > 0
+      ? reviewSummary.average
+      : productReviews.length > 0
       ? productReviews.reduce((total, review) => total + review.rating, 0) /
         productReviews.length
       : 0;
@@ -242,7 +267,7 @@ const ReviewsScreen = ({ navigation, route }: any) => {
                 ))}
               </View>
               <LocalizedText style={styles.reviewCount}>
-                Based on {productReviews.length} reviews
+                Based on {reviewCount} reviews
               </LocalizedText>
             </View>
             <View style={styles.ratingBreakdown}>
@@ -258,7 +283,12 @@ const ReviewsScreen = ({ navigation, route }: any) => {
                       <View
                         style={[
                           styles.ratingFill,
-                          { width: `${(count / productReviews.length) * 100}%` },
+                          {
+                            width:
+                              productReviews.length > 0
+                                ? `${(count / productReviews.length) * 100}%`
+                                : '0%',
+                          },
                         ]}
                       />
                     </View>
@@ -270,14 +300,31 @@ const ReviewsScreen = ({ navigation, route }: any) => {
         </Animated.View>
 
         <LocalizedText style={styles.listTitle}>Customer reviews</LocalizedText>
-        {productReviews.map((review, index) => (
-          <ReviewCard
-            key={review.id}
-            review={review}
-            entrance={reviewEntrances[index] ?? summaryEntrance}
-            onPhotoPress={setSelectedPhoto}
-          />
-        ))}
+        {reviewsError ? (
+          <View style={styles.loadErrorCard} accessibilityLiveRegion="polite">
+            <LocalizedText style={styles.loadErrorText}>{reviewsError}</LocalizedText>
+            <TouchableOpacity
+              style={styles.retryButton}
+              onPress={() => setRetryCount((count) => count + 1)}
+              accessibilityRole="button"
+            >
+              <LocalizedText style={styles.retryButtonText}>Try again</LocalizedText>
+            </TouchableOpacity>
+          </View>
+        ) : isLoadingReviews ? (
+          <LocalizedText style={styles.emptyReviewsText}>Loading reviews...</LocalizedText>
+        ) : productReviews.length === 0 ? (
+          <LocalizedText style={styles.emptyReviewsText}>No customer reviews yet.</LocalizedText>
+        ) : (
+          productReviews.map((review, index) => (
+            <ReviewCard
+              key={review.id}
+              review={review}
+              entrance={reviewEntrances[index] ?? summaryEntrance}
+              onPhotoPress={setSelectedPhoto}
+            />
+          ))
+        )}
       </ScrollView>
 
       <Modal
@@ -419,6 +466,37 @@ const styles = StyleSheet.create({
     fontFamily: 'Poppins-Bold',
     color: '#1a1a1a',
     marginBottom: 12,
+  },
+  loadErrorCard: {
+    alignItems: 'center',
+    padding: 18,
+    borderRadius: 16,
+    backgroundColor: '#fef2f2',
+  },
+  loadErrorText: {
+    color: '#991b1b',
+    fontSize: 13,
+    lineHeight: 20,
+    textAlign: 'center',
+    fontFamily: 'Poppins-Medium',
+  },
+  retryButton: {
+    marginTop: 12,
+    paddingHorizontal: 20,
+    paddingVertical: 9,
+    borderRadius: 12,
+    backgroundColor: '#258B3E',
+  },
+  retryButtonText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontFamily: 'Poppins-Bold',
+  },
+  emptyReviewsText: {
+    color: '#68756b',
+    fontSize: 13,
+    paddingVertical: 16,
+    fontFamily: 'Poppins-Regular',
   },
   reviewCard: {
     backgroundColor: '#ffffff',

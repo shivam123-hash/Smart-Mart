@@ -29,7 +29,7 @@ import {
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
 import { authApi, VehicleType } from '../services/authApi';
 import { useAuth } from '../context/AuthContext';
-import { ApiError } from '../../../shared/api/apiClient';
+import { getApiErrorMessage } from '../../../shared/api/apiClient';
 
 const { width, height } = Dimensions.get('window');
 
@@ -164,11 +164,10 @@ const SignupScreen = () => {
       setOtp(['', '', '', '', '', '']);
       setIsOtpModalVisible(true);
     } catch (error) {
-      const message =
-        error instanceof ApiError
-          ? error.message
-          : 'Unable to connect to the server. Please try again.';
-      showDialog('Signup failed', message);
+      showDialog(
+        'Signup failed',
+        getApiErrorMessage(error, 'Unable to create your account. Please try again.'),
+      );
     } finally {
       setIsLoading(false);
     }
@@ -197,11 +196,10 @@ const SignupScreen = () => {
       setIsOtpModalVisible(false);
       navigation.replace('MainNavigation');
     } catch (error) {
-      const message =
-        error instanceof ApiError
-          ? error.message
-          : 'Unable to verify OTP. Please try again.';
-      showDialog('Verification failed', message);
+      showDialog(
+        'Verification failed',
+        getApiErrorMessage(error, 'Unable to verify the code. Please try again.'),
+      );
     } finally {
       setIsVerifying(false);
     }

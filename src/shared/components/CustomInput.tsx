@@ -39,7 +39,7 @@ const CustomInput = ({
             duration: 200,
             useNativeDriver: false,
         }).start();
-    }, [isFocused, value]);
+    }, [animatedValue, isFocused, value]);
 
     const handleFocus = (e: any) => {
         setIsFocused(true);

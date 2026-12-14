@@ -64,7 +64,7 @@ const AddEditAddressScreen = ({ route, navigation }: any) => {
         useNativeDriver: true,
       }),
     ]).start();
-  }, []);
+  }, [buttonAnim, formAnim, headerAnim]);
 
   useEffect(() => {
     const trimmed = pincode.trim();

@@ -6,7 +6,7 @@ import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ProductDetailPressable } from '../../../shared/components/sharedTransition';
 import RazorpayCheckout from 'react-native-razorpay';
-import { ApiError } from '../../../shared/api/apiClient';
+import { getApiErrorMessage } from '../../../shared/api/apiClient';
 import { useAuth } from '../../auth/context/AuthContext';
 import { CustomerAddress, homeApi } from '../../home/services/homeApi';
 import {
@@ -50,6 +50,7 @@ const CartScreen = ({ navigation, route }: any) => {
     const emptyAnim = useRef(new Animated.Value(0)).current;
     const checkoutArrowNudge = useRef(new Animated.Value(0)).current;
     const freeDeliveryBounce = useRef(new Animated.Value(1)).current;
+    const checkoutRequest = useRef<{ fingerprint: string; key: string } | null>(null);
     const [isProcessingPayment, setIsProcessingPayment] = useState(false);
     const [couponInput, setCouponInput] = useState(
         typeof route?.params?.initialCoupon === 'string' ? route.params.initialCoupon : '',
@@ -60,6 +61,8 @@ const CartScreen = ({ navigation, route }: any) => {
     const [selectedAddress, setSelectedAddress] = useState<CustomerAddress | null>(null);
     const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('online');
     const [quote, setQuote] = useState<CheckoutQuote | null>(null);
+    const [quoteError, setQuoteError] = useState<string | null>(null);
+    const [quoteRetry, setQuoteRetry] = useState(0);
 
     useEffect(() => {
         Animated.timing(billAnim, {
@@ -129,10 +132,11 @@ const CartScreen = ({ navigation, route }: any) => {
                 setSelectedAddress(null);
             }
             return list;
-        } catch {
-            return [];
+        } catch (error) {
+            showToast(getApiErrorMessage(error, 'Could not load your saved addresses.'), 'error');
+            return null;
         }
-    }, [isCustomer]);
+    }, [isCustomer, showToast]);
 
     useEffect(() => {
         loadAddresses();
@@ -145,6 +149,7 @@ const CartScreen = ({ navigation, route }: any) => {
     useEffect(() => {
         if (!isCustomer || !vendorId || cartItems.length === 0) {
             setQuote(null);
+            setQuoteError(null);
             return;
         }
         let active = true;
@@ -158,6 +163,7 @@ const CartScreen = ({ navigation, route }: any) => {
             .then((res) => {
                 if (!active) return;
                 setQuote(res);
+                setQuoteError(null);
                 if (res.payment?.online?.available === false && paymentMethod === 'online') {
                     setPaymentMethod('cod');
                 }
@@ -169,13 +175,16 @@ const CartScreen = ({ navigation, route }: any) => {
                     );
                 }
             })
-            .catch(() => {
-                if (active) setQuote(null);
+            .catch((error) => {
+                if (active) {
+                    setQuote(null);
+                    setQuoteError(getApiErrorMessage(error, 'Could not validate your checkout.'));
+                }
             });
         return () => {
             active = false;
         };
-    }, [isCustomer, vendorId, cartItems.length, selectedAddress?.id, appliedCoupon, paymentMethod]);
+    }, [isCustomer, vendorId, cartItems.length, selectedAddress?.id, appliedCoupon, paymentMethod, quoteRetry]);
 
     const removeItem = (id: string) => {
         removeProduct(id);
@@ -294,15 +303,26 @@ const CartScreen = ({ navigation, route }: any) => {
         let activeAddress = selectedAddress;
         if (!activeAddress) {
             const refreshed = await loadAddresses();
-            if (refreshed.length > 0) {
+            if (refreshed && refreshed.length > 0) {
                 activeAddress = refreshed.find((a) => a.isDefault) ?? refreshed[0];
                 setSelectedAddress(activeAddress);
+            } else if (refreshed === null) {
+                showDialog(
+                    'Could not load delivery addresses',
+                    'Check your connection and try again. If you have not added an address yet, add one before checkout.',
+                );
+                return;
             }
         }
 
         if (!activeAddress) {
             showDialog('Delivery address required', 'Please add or select a delivery address.');
             navigation.navigate('AddressScreen');
+            return;
+        }
+
+        if (quoteError) {
+            showDialog('Checkout could not be validated', quoteError);
             return;
         }
 
@@ -313,13 +333,27 @@ const CartScreen = ({ navigation, route }: any) => {
 
         setIsProcessingPayment(true);
         try {
+            const fingerprint = JSON.stringify([
+                vendorId,
+                activeAddress.id,
+                paymentMethod,
+                appliedCoupon,
+                cartItems.map((item) => [item.productId, item.quantity]),
+            ]);
+            if (checkoutRequest.current?.fingerprint !== fingerprint) {
+                checkoutRequest.current = {
+                    fingerprint,
+                    key: generateIdempotencyKey('checkout'),
+                };
+            }
             const placed: PlacedOrderResponse = await cartApi.placeOrder({
                 vendorId,
                 addressId: activeAddress.id,
                 paymentMethod,
                 couponCode: appliedCoupon ?? undefined,
-                idempotencyKey: generateIdempotencyKey('checkout'),
+                idempotencyKey: checkoutRequest.current.key,
             });
+            checkoutRequest.current = null;
 
             const displayOrderNo = placed.order.orderNo || placed.order.id;
 
@@ -365,6 +399,25 @@ const CartScreen = ({ navigation, route }: any) => {
                     typeof error.description === 'string'
                         ? error.description
                         : 'The Razorpay checkout was cancelled or could not open.';
+                try {
+                    const resolution = await cartApi.cancelPayment(placed.order.id);
+                    await refreshCart();
+                    if (resolution.status === 'paid') {
+                        showDialog(
+                            'Payment confirmed',
+                            `Order #${displayOrderNo} was paid. Check My Orders for its status.`,
+                        );
+                        navigation.navigate('MyOrdersScreen');
+                        return;
+                    }
+                } catch (cancelError) {
+                    showDialog(
+                        'Payment status pending',
+                        `${getApiErrorMessage(cancelError, 'We could not confirm whether the payment completed.')} Check My Orders before trying again.`,
+                    );
+                    navigation.navigate('MyOrdersScreen');
+                    return;
+                }
                 showDialog('Payment not completed', message);
                 return;
             }
@@ -375,10 +428,10 @@ const CartScreen = ({ navigation, route }: any) => {
                     providerPaymentId: payment.razorpay_payment_id,
                     signature: payment.razorpay_signature || '',
                 });
-            } catch {
+            } catch (verificationError) {
                 showDialog(
                     'Payment verification pending',
-                    'Razorpay returned a payment response, but confirmation is still pending. Check My Orders shortly.',
+                    `Razorpay returned a payment response, but confirmation is still pending. ${getApiErrorMessage(verificationError)} Check My Orders before trying again.`,
                 );
                 navigation.navigate('MyOrdersScreen');
                 return;
@@ -392,12 +445,7 @@ const CartScreen = ({ navigation, route }: any) => {
             );
             navigation.navigate('MyOrdersScreen');
         } catch (error) {
-            const message =
-                error instanceof ApiError
-                    ? error.message
-                    : error instanceof Error
-                        ? error.message
-                        : 'Unable to place order. Please try again.';
+            const message = getApiErrorMessage(error, 'Unable to place your order.');
             showDialog('Checkout failed', message);
         } finally {
             setIsProcessingPayment(false);
@@ -622,6 +670,20 @@ const CartScreen = ({ navigation, route }: any) => {
                                         <LocalizedText style={styles.issueBannerText}>
                                             {quote.issues[0].message}
                                         </LocalizedText>
+                                    </View>
+                                )}
+                                {quoteError && (
+                                    <View style={styles.issueBanner} accessibilityLiveRegion="polite">
+                                        <Icon name="alert-circle" size={14} color="#b91c1c" />
+                                        <LocalizedText style={styles.issueBannerText}>
+                                            Checkout validation failed: {quoteError}
+                                        </LocalizedText>
+                                        <TouchableOpacity
+                                            accessibilityRole="button"
+                                            onPress={() => setQuoteRetry((attempt) => attempt + 1)}
+                                        >
+                                            <LocalizedText style={styles.quoteRetry}>Retry</LocalizedText>
+                                        </TouchableOpacity>
                                     </View>
                                 )}
                             </View>
@@ -1430,6 +1492,11 @@ const styles = StyleSheet.create({
         fontFamily: 'Poppins-Medium',
         color: '#92400e',
     },
+   quoteRetry: {
+       fontSize: 12,
+       fontFamily: 'Poppins-Bold',
+       color: '#1A632C',
+   },
 });
 
 export default CartScreen;

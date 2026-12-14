@@ -178,7 +178,7 @@ const PrivacyPolicyScreen = ({ navigation }: any) => {
       delay: 300 + SECTIONS.length * 70,
       useNativeDriver: true,
     }).start();
-  }, []);
+  }, [chipsAnim, contactAnim, headerAnim, introAnim, sectionAnims]);
 
   useEffect(() => {
     Animated.spring(topBtnAnim, {
@@ -187,7 +187,7 @@ const PrivacyPolicyScreen = ({ navigation }: any) => {
       tension: 70,
       useNativeDriver: true,
     }).start();
-  }, [showTop]);
+  }, [showTop, topBtnAnim]);
 
   const handleScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const y = e.nativeEvent.contentOffset.y;

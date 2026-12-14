@@ -199,11 +199,10 @@ export interface SubmitKycPayload {
 
 async function withApiLog<T>(label: string, request: Promise<T>): Promise<T> {
   try {
-    const res = await request;
-    console.log(`[deliveryApi] ${label} ->`, res);
-    return res;
+    return await request;
   } catch (err) {
-    console.warn(`[deliveryApi] ${label} FAILED ->`, err);
+    const status = err instanceof ApiError ? ` (HTTP ${err.status})` : '';
+    console.warn(`[deliveryApi] ${label} FAILED${status}`);
     throw err;
   }
 }

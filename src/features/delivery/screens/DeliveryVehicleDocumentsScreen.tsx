@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
 import { Animated, Easing, Image, KeyboardAvoidingView, Modal, Platform, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
@@ -8,7 +8,7 @@ import { launchImageLibrary } from 'react-native-image-picker';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../../auth/context/AuthContext';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
-import { ApiError } from '../../../shared/api/apiClient';
+import { ApiError, getApiErrorMessage } from '../../../shared/api/apiClient';
 import { deliveryApi, DeliveryRiderProfile, KycDocumentKind, RiderKycView } from '../services/deliveryApi';
 
 type DocId = 'aadhaar' | 'pan' | 'driving_licence' | 'vehicle';
@@ -50,6 +50,7 @@ const DeliveryVehicleDocumentsScreen = ({ navigation }: { navigation: any }) => 
 
   const [activeDocModal, setActiveDocModal] = useState<DocId | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [savingDocument, setSavingDocument] = useState(false);
   const [aadhaarNumber, setAadhaarNumber] = useState('');
   const [panNumber, setPanNumber] = useState('');
   const [drivingLicenceNumber, setDrivingLicenceNumber] = useState('');
@@ -71,19 +72,28 @@ const DeliveryVehicleDocumentsScreen = ({ navigation }: { navigation: any }) => 
     vehicle: false,
   });
 
-  const loadKycData = useCallback(() => {
+  useEffect(() => {
     if (!isDelivery) return;
+    let active = true;
     Promise.allSettled([deliveryApi.getKyc(), deliveryApi.getProfile()]).then(
       ([kycRes, profileRes]) => {
+        if (!active) return;
         if (kycRes.status === 'fulfilled') setKyc(kycRes.value);
         if (profileRes.status === 'fulfilled') setProfile(profileRes.value);
+        if (kycRes.status === 'rejected' && profileRes.status === 'rejected') {
+          showDialog(
+            'Documents unavailable',
+            getApiErrorMessage(kycRes.reason, 'Unable to load your verification details.'),
+          );
+        } else if (kycRes.status === 'rejected' || profileRes.status === 'rejected') {
+          showToast('Some verification details could not be loaded.', 'error');
+        }
       },
     );
-  }, [isDelivery]);
-
-  useEffect(() => {
-    loadKycData();
-  }, [loadKycData]);
+    return () => {
+      active = false;
+    };
+  }, [isDelivery, showDialog, showToast]);
 
   const kycStatusLower = (kyc?.status || 'not_started').toLowerCase();
   const isVerified = kycStatusLower === 'verified';
@@ -112,21 +122,21 @@ const DeliveryVehicleDocumentsScreen = ({ navigation }: { navigation: any }) => 
     }
   };
 
-  const tryUploadPhoto = async (kind: KycDocumentKind, photo?: PickedPhoto): Promise<boolean> => {
-    if (!photo) return false;
-    try {
-      const presigned = await deliveryApi.presignKycDocument(kind, photo.type, photo.fileSize);
-      const blob = await (await fetch(photo.uri)).blob();
-      await fetch(presigned.uploadUrl, {
-        method: 'PUT',
-        headers: { 'Content-Type': photo.type },
-        body: blob,
-      });
-      await deliveryApi.attachKycDocument(kind, presigned.publicUrl);
-      return true;
-    } catch {
-      return false;
+  const uploadPhoto = async (kind: KycDocumentKind, photo: PickedPhoto): Promise<void> => {
+    const presigned = await deliveryApi.presignKycDocument(kind, photo.type, photo.fileSize);
+    const blobResponse = await fetch(photo.uri);
+    if (!blobResponse.ok) {
+      throw new Error('Could not read the selected photo. Please choose it again.');
     }
+    const uploadResponse = await fetch(presigned.uploadUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': photo.type },
+      body: await blobResponse.blob(),
+    });
+    if (!uploadResponse.ok) {
+      throw new Error('Photo upload failed. Please try again.');
+    }
+    await deliveryApi.attachKycDocument(kind, presigned.publicUrl);
   };
 
   const documentsList: DocCardItem[] = [];
@@ -195,53 +205,62 @@ const DeliveryVehicleDocumentsScreen = ({ navigation }: { navigation: any }) => 
       return;
     }
 
-    if (activeDocModal === 'aadhaar') {
-      const clean = aadhaarNumber.replace(/\s+/g, '');
-      if (!/^\d{12}$/.test(clean)) {
-        showDialog('Invalid Aadhaar', 'Aadhaar number must be 12 digits.');
-        return;
+    setSavingDocument(true);
+    try {
+      if (activeDocModal === 'aadhaar') {
+        const clean = aadhaarNumber.replace(/\s+/g, '');
+        if (!/^\d{12}$/.test(clean)) {
+          showDialog('Invalid Aadhaar', 'Aadhaar number must be 12 digits.');
+          return;
+        }
+        setAadhaarNumber(clean);
+        await uploadPhoto('aadhaar', photos.front);
+        await uploadPhoto('aadhaar', photos.back);
+      } else if (activeDocModal === 'pan') {
+        const clean = panNumber.replace(/\s+/g, '').toUpperCase();
+        if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(clean)) {
+          showDialog('Invalid PAN', 'Enter a valid PAN (e.g. ABCDE1234F).');
+          return;
+        }
+        setPanNumber(clean);
+        await uploadPhoto('pan', photos.front);
+        await uploadPhoto('pan', photos.back);
+      } else if (activeDocModal === 'driving_licence') {
+        const clean = drivingLicenceNumber.replace(/\s+/g, '').toUpperCase();
+        if (!/^[A-Z0-9]{8,20}$/.test(clean)) {
+          showDialog('Invalid Driving Licence', 'Driving licence must be 8 to 20 letters/digits.');
+          return;
+        }
+        setDrivingLicenceNumber(clean);
+        await uploadPhoto('driving_licence', photos.front);
+        await uploadPhoto('driving_licence', photos.back);
+      } else if (activeDocModal === 'vehicle') {
+        if (!plateNumber.trim() || !rcNumber.trim() || !insurancePolicyNo.trim() || !insuranceExpiry.trim()) {
+          showDialog(
+            'Incomplete vehicle details',
+            'Please fill Plate, RC number, Insurance policy number, and Expiry (YYYY-MM-DD).',
+          );
+          return;
+        }
+        await uploadPhoto('vehicle_rc', photos.front);
+        await uploadPhoto('vehicle_insurance', photos.back);
       }
-      setAadhaarNumber(clean);
-      await tryUploadPhoto('aadhaar', photos.front);
-      await tryUploadPhoto('aadhaar', photos.back);
-    } else if (activeDocModal === 'pan') {
-      const clean = panNumber.replace(/\s+/g, '').toUpperCase();
-      if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(clean)) {
-        showDialog('Invalid PAN', 'Enter a valid PAN (e.g. ABCDE1234F).');
-        return;
-      }
-      setPanNumber(clean);
-      await tryUploadPhoto('pan', photos.front);
-      await tryUploadPhoto('pan', photos.back);
-    } else if (activeDocModal === 'driving_licence') {
-      const clean = drivingLicenceNumber.replace(/\s+/g, '').toUpperCase();
-      if (!/^[A-Z0-9]{8,20}$/.test(clean)) {
-        showDialog('Invalid Driving Licence', 'Driving licence must be 8 to 20 letters/digits.');
-        return;
-      }
-      setDrivingLicenceNumber(clean);
-      await tryUploadPhoto('driving_licence', photos.front);
-      await tryUploadPhoto('driving_licence', photos.back);
-    } else if (activeDocModal === 'vehicle') {
-      if (!plateNumber.trim() || !rcNumber.trim() || !insurancePolicyNo.trim() || !insuranceExpiry.trim()) {
-        showDialog(
-          'Incomplete vehicle details',
-          'Please fill Plate, RC number, Insurance policy number, and Expiry (YYYY-MM-DD).',
-        );
-        return;
-      }
-      await tryUploadPhoto('vehicle_rc', photos.front);
-      await tryUploadPhoto('vehicle_insurance', photos.back);
-    }
 
-    setSavedDraftDocs((prev) => ({ ...prev, [activeDocModal]: true }));
-    setActiveDocModal(null);
-    showToast('Document saved', 'success');
+      setSavedDraftDocs((prev) => ({ ...prev, [activeDocModal]: true }));
+      setActiveDocModal(null);
+      showToast('Document saved', 'success');
+    } catch (error) {
+      showDialog(
+        'Document upload failed',
+        getApiErrorMessage(error, 'Unable to upload this document. Please try again.'),
+      );
+    } finally {
+      setSavingDocument(false);
+    }
   };
 
   const canSubmitAll =
-    (savedDraftDocs.aadhaar && savedDraftDocs.pan && savedDraftDocs.driving_licence) ||
-    kyc?.status === 'rejected';
+    savedDraftDocs.aadhaar && savedDraftDocs.pan && savedDraftDocs.driving_licence;
 
   const handleSubmitKyc = async () => {
     if (submitting || !canSubmitAll) return;
@@ -814,10 +833,11 @@ const DeliveryVehicleDocumentsScreen = ({ navigation }: { navigation: any }) => 
                     marginTop: 18,
                     marginBottom: Math.max(insets.bottom, 12),
                   }}
+                  disabled={savingDocument}
                   onPress={handleSaveSingleDoc}
                 >
                   <LocalizedText style={{ color: '#ffffff', fontWeight: '700', fontSize: 15 }}>
-                    Save Document
+                    {savingDocument ? 'Saving...' : 'Save Document'}
                   </LocalizedText>
                 </TouchableOpacity>
               </ScrollView>

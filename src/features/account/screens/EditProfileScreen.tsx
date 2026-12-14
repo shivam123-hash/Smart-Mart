@@ -15,7 +15,7 @@ import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../../auth/context/AuthContext';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
-import { ApiError } from '../../../shared/api/apiClient';
+import { getApiErrorMessage } from '../../../shared/api/apiClient';
 import { profileApi, type UpdateProfilePayload } from '../services/profileApi';
 import { authApi } from '../../auth/services/authApi';
 import { isValidEmail, isValidName, isValidPhoneNumber } from '../../auth/utils/authValidation';
@@ -86,7 +86,7 @@ const EditProfileScreen = ({ navigation }: any) => {
         if (active) {
           showDialog(
             'Could not load profile',
-            error instanceof ApiError ? error.message : 'Please try again.',
+            getApiErrorMessage(error, 'Please try again.'),
           );
         }
       });
@@ -119,7 +119,7 @@ const EditProfileScreen = ({ navigation }: any) => {
     } catch (error) {
       showDialog(
         'Could not send OTP',
-        error instanceof ApiError ? error.message : 'Please try again.',
+        getApiErrorMessage(error, 'Please try again.'),
       );
     } finally {
       setOtpBusy(false);
@@ -143,7 +143,7 @@ const EditProfileScreen = ({ navigation }: any) => {
     } catch (error) {
       showDialog(
         'OTP verification failed',
-        error instanceof ApiError ? error.message : 'Please check the OTP and try again.',
+        getApiErrorMessage(error, 'Please check the OTP and try again.'),
       );
     } finally {
       setOtpBusy(false);
@@ -183,7 +183,7 @@ const EditProfileScreen = ({ navigation }: any) => {
     if (trimmedName !== initialName.trim()) {
       payload.name = trimmedName;
     }
-    if (emailChanged && trimmedEmail) {
+    if (emailChanged) {
       payload.email = trimmedEmail;
     }
     if (phoneChanged && phoneToken) {
@@ -207,11 +207,7 @@ const EditProfileScreen = ({ navigation }: any) => {
       }
       navigation.goBack();
     } catch (error) {
-      let message = 'Please check your connection and try again.';
-      if (error instanceof ApiError) {
-        message = error.message;
-      }
-      showDialog('Could not save', message);
+      showDialog('Could not save', getApiErrorMessage(error, 'Please try again.'));
     } finally {
       setSaving(false);
     }

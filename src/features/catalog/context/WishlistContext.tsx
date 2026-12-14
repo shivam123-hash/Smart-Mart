@@ -7,7 +7,7 @@ import React, {
   useState,
   type ReactNode,
 } from 'react';
-import { ApiError } from '../../../shared/api/apiClient';
+import { getApiErrorMessage } from '../../../shared/api/apiClient';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
 import { useAuth } from '../../auth/context/AuthContext';
 import {
@@ -19,6 +19,7 @@ import {
 interface WishlistContextValue {
   items: WishlistCardItem[];
   isLoading: boolean;
+  loadError: string | null;
   isFavorite: (productId?: string | null) => boolean;
   toggleFavorite: (item: Partial<WishlistCardItem> & { id: string }) => Promise<boolean>;
   refreshWishlist: () => Promise<void>;
@@ -31,18 +32,21 @@ export function WishlistProvider({ children }: { children: ReactNode }) {
   const { showToast } = useFeedback();
   const [items, setItems] = useState<WishlistCardItem[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const refreshWishlist = useCallback(async () => {
     if (!isAuthenticated || user?.role !== 'customer') {
       setItems([]);
+      setLoadError(null);
       return;
     }
     setIsLoading(true);
+    setLoadError(null);
     try {
       const rows = await wishlistApi.getWishlist();
       setItems(rows.map(mapWishlistRowToCard));
-    } catch {
-      // Keep existing state if offline
+    } catch (error) {
+      setLoadError(getApiErrorMessage(error, 'Could not load your favourites.'));
     } finally {
       setIsLoading(false);
     }
@@ -104,10 +108,7 @@ export function WishlistProvider({ children }: { children: ReactNode }) {
             ? [normalizedItem, ...prev.filter((p) => p.id !== item.id)]
             : prev.filter((p) => p.id !== item.id),
         );
-        const message =
-          error instanceof ApiError
-            ? error.message
-            : 'Unable to update favourites right now.';
+        const message = getApiErrorMessage(error, 'Unable to update favourites right now.');
         showToast(message, 'error');
         return currentlySaved;
       }
@@ -119,11 +120,12 @@ export function WishlistProvider({ children }: { children: ReactNode }) {
     () => ({
       items,
       isLoading,
+      loadError,
       isFavorite,
       toggleFavorite,
       refreshWishlist,
     }),
-    [items, isLoading, isFavorite, toggleFavorite, refreshWishlist],
+    [items, isLoading, loadError, isFavorite, toggleFavorite, refreshWishlist],
   );
 
   return <WishlistContext.Provider value={value}>{children}</WishlistContext.Provider>;

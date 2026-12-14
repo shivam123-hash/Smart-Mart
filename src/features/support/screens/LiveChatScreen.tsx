@@ -45,7 +45,7 @@ const MessageBubble = ({ message }: { message: Message }) => {
       tension: 60,
       useNativeDriver: true,
     }).start();
-  }, []);
+  }, [anim]);
 
   return (
     <Animated.View
@@ -123,7 +123,7 @@ const TypingIndicator = () => {
     );
     loops.forEach((l) => l.start());
     return () => loops.forEach((l) => l.stop());
-  }, []);
+  }, [dots, enter]);
 
   return (
     <Animated.View
@@ -241,7 +241,7 @@ const LiveChatScreen = ({ navigation, route }: any) => {
     return () => {
       pulse.stop();
     };
-  }, []);
+  }, [bodyAnim, headerAnim, inputAnim, liveDot, quickAnim]);
 
   useEffect(() => {
     if (!initialTicketId) return;

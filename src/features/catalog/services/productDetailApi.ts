@@ -139,6 +139,13 @@ export const productDetailApi = {
     );
   },
 
+  getStoreReviews(storeId: string, limit = 10): Promise<ProductReviewsPageResponse> {
+    return apiClient.get<ProductReviewsPageResponse>(
+      `/stores/${encodeURIComponent(storeId)}/reviews?limit=${limit}`,
+      { anonymous: true },
+    );
+  },
+
   async getSimilarProducts(aisleKey: string, excludeId: string) {
     const res = await homeApi.getMarketProducts(8, aisleKey);
     return res.data

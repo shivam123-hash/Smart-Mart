@@ -7,7 +7,7 @@ import React, {
   useState,
 } from 'react';
 import type { ProductItem } from '../../../shared/components/sharedTransition/SharedProductCard';
-import { ApiError } from '../../../shared/api/apiClient';
+import { getApiErrorMessage } from '../../../shared/api/apiClient';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
 import { useAuth } from '../../auth/context/AuthContext';
 import { productDetailApi } from '../../catalog/services/productDetailApi';
@@ -47,7 +47,7 @@ interface CartContextValue {
   updateQuantity: (id: string, delta: number) => void;
   removeProduct: (id: string) => void;
   clearCart: () => void;
-  refreshCart: (vendorId?: string) => Promise<void>;
+  refreshCart: (vendorId?: string, notifyError?: boolean) => Promise<boolean>;
 }
 
 const CartContext = createContext<CartContextValue | null>(null);
@@ -95,21 +95,25 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
   }, []);
 
   const refreshCart = useCallback(
-    async (targetVendorId?: string) => {
+    async (targetVendorId?: string, notifyError = true) => {
       if (!isCustomer) {
-        return;
+        return true;
       }
       setIsSyncing(true);
       try {
         const view = await cartApi.getCart(targetVendorId);
         applyCartView(view);
-      } catch {
-        // Keep current local state if offline
+        return true;
+      } catch (error) {
+        if (notifyError) {
+          showToast(getApiErrorMessage(error, 'Could not refresh your cart.'), 'error');
+        }
+        return false;
       } finally {
         setIsSyncing(false);
       }
     },
-    [applyCartView, isCustomer],
+    [applyCartView, isCustomer, showToast],
   );
 
   useEffect(() => {
@@ -190,8 +194,12 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
               try {
                 const detail = await productDetailApi.getProductById(product.id);
                 resolvedVendorId = detail.store?.id;
-              } catch {
-                // Fall through to error handling below
+              } catch (error) {
+                showToast(
+                  `Could not load store details for ${product.name}: ${getApiErrorMessage(error)}`,
+                  'error',
+                );
+                continue;
               }
             }
 
@@ -226,10 +234,7 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
             );
           }
         } catch (error) {
-          const message =
-            error instanceof ApiError
-              ? error.message
-              : 'Unable to add item to cart right now.';
+          const message = getApiErrorMessage(error, 'Unable to add item to cart right now.');
           showToast(message, 'error');
         } finally {
           setIsSyncing(false);
@@ -280,11 +285,11 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
               : await cartApi.updateItem(target.productId, nextQty);
           applyCartView(updated);
         } catch (error) {
-          await refreshCart();
-          const message =
-            error instanceof ApiError
-              ? error.message
-              : 'Unable to update quantity.';
+          const refreshed = await refreshCart(undefined, false);
+          if (!refreshed) {
+            setItems(items);
+          }
+          const message = getApiErrorMessage(error, 'Unable to update item quantity.');
           showToast(message, 'error');
         }
       })();
@@ -295,11 +300,10 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
   const removeProduct = useCallback(
     (id: string) => {
       const target = items.find((item) => item.key === id || item.productId === id);
-      setItems((current) =>
-        current.filter((item) => item.key !== id && item.productId !== id),
-      );
-
       if (!isCustomer || !target) {
+        setItems((current) =>
+          current.filter((item) => item.key !== id && item.productId !== id),
+        );
         return;
       }
 
@@ -307,20 +311,19 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
         try {
           const updated = await cartApi.removeItem(target.productId);
           applyCartView(updated);
-        } catch {
-          await refreshCart();
+        } catch (error) {
+          showToast(getApiErrorMessage(error, 'Unable to remove this item from your cart.'), 'error');
         }
       })();
     },
-    [applyCartView, isCustomer, items, refreshCart],
+    [applyCartView, isCustomer, items, showToast],
   );
 
   const clearCart = useCallback(() => {
-    setItems([]);
-    setServerPricing(null);
-    setHasIssues(false);
-
     if (!isCustomer) {
+      setItems([]);
+      setServerPricing(null);
+      setHasIssues(false);
       return;
     }
 
@@ -328,11 +331,11 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
       try {
         const updated = await cartApi.clearCart();
         applyCartView(updated);
-      } catch {
-        await refreshCart();
+      } catch (error) {
+        showToast(getApiErrorMessage(error, 'Unable to clear your cart.'), 'error');
       }
     })();
-  }, [applyCartView, isCustomer, refreshCart]);
+  }, [applyCartView, isCustomer, showToast]);
 
   const itemCount = items.reduce((total, item) => total + item.quantity, 0);
 

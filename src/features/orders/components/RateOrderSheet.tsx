@@ -35,7 +35,7 @@ const RateOrderSheet = ({ visible, onClose, onSubmit }: Props) => {
         Animated.timing(backdropAnim, { toValue: 0, duration: 250, useNativeDriver: true }),
       ]).start();
     }
-  }, [visible]);
+  }, [backdropAnim, slideAnim, visible]);
 
   return (
     <Modal transparent visible={visible} animationType="none" statusBarTranslucent>

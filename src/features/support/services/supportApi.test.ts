@@ -1,5 +1,5 @@
 import { setAccessToken, setApiBaseUrl, setWebBaseUrl } from '../../../shared/api/apiClient';
-import { supportApi } from './supportApi';
+import { getFallbackFaqs, supportApi } from './supportApi';
 
 function mockJsonResponse(status: number, body?: unknown) {
   return {
@@ -93,12 +93,21 @@ describe('supportApi', () => {
     const reply = await supportApi.addMessage('ticket-1', 'Please check.');
     expect(reply.status).toBe('in_progress');
 
-    const faqs = await supportApi.getFaqs('orders', 'track');
+    const faqs = await supportApi.getFaqs('customer', 'track');
     expect(faqs[0].category).toBe('orders');
-    expect(fetchMock.mock.calls[4][0]).toContain('/support/faqs?category=orders&q=track');
+    expect(fetchMock.mock.calls[4][0]).toContain('/support/faqs?audience=customer&q=track');
 
     const settings = await supportApi.getPublicSettings();
     expect(settings.supportEmail).toBe('support@tokri.app');
     expect(fetchMock).toHaveBeenCalledTimes(6);
+  });
+
+  it('provides saved help articles for the selected audience when the FAQ API is unavailable', () => {
+    const customerFaqs = getFallbackFaqs('customer');
+    const deliveryFaqs = getFallbackFaqs('delivery');
+
+    expect(customerFaqs.length).toBeGreaterThan(0);
+    expect(customerFaqs.every((faq) => faq.audience === 'customer' || faq.audience === 'all')).toBe(true);
+    expect(deliveryFaqs.some((faq) => faq.audience === 'delivery')).toBe(true);
   });
 });

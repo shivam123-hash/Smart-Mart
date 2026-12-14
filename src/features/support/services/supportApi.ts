@@ -44,13 +44,69 @@ export interface PaginatedSupportTickets {
   };
 }
 
-export type FaqCategory = 'orders' | 'payments' | 'delivery' | 'account';
+export type FaqCategory = 'orders' | 'payments' | 'delivery' | 'account' | 'stores' | 'other';
+export type FaqAudience = 'all' | 'customer' | 'delivery' | 'vendor';
 
 export interface Faq {
   id: string;
   category: FaqCategory;
   question: string;
   answer: string;
+  audience?: FaqAudience;
+}
+
+const FALLBACK_FAQS: Faq[] = [
+  {
+    id: 'offline-order-tracking',
+    category: 'orders',
+    audience: 'customer',
+    question: 'Where can I check my order status?',
+    answer: 'Open My Orders and select Track Order to see the latest status available.',
+  },
+  {
+    id: 'offline-order-cancellation',
+    category: 'orders',
+    audience: 'customer',
+    question: 'When can I cancel an order?',
+    answer:
+      'Cancellation is available while an order is still placed and its online payment is unpaid. Paid online orders cannot currently be cancelled in the app.',
+  },
+  {
+    id: 'offline-payment',
+    category: 'payments',
+    audience: 'customer',
+    question: 'My payment was charged but the order is still unpaid. What should I do?',
+    answer:
+      'Check the order again after a few minutes. If it still shows unpaid, do not pay again; contact support with your order and transaction details.',
+  },
+  {
+    id: 'offline-delivery-otp',
+    category: 'delivery',
+    audience: 'customer',
+    question: 'When should I share my delivery OTP?',
+    answer:
+      'Share the OTP with the delivery partner only at your door, after you have received your order.',
+  },
+  {
+    id: 'offline-profile',
+    category: 'account',
+    audience: 'all',
+    question: 'How do I update my profile?',
+    answer: 'Open Profile and choose Edit Profile to update the details available for your account.',
+  },
+  {
+    id: 'offline-delivery-profile',
+    category: 'account',
+    audience: 'delivery',
+    question: 'How do I update my delivery account profile?',
+    answer: 'Open your delivery profile and choose Edit Profile to update your account details.',
+  },
+];
+
+export function getFallbackFaqs(audience: Exclude<FaqAudience, 'all'>): Faq[] {
+  return FALLBACK_FAQS.filter(
+    (faq) => faq.audience === 'all' || faq.audience === audience,
+  );
 }
 
 export interface PublicSupportSettings {
@@ -63,9 +119,9 @@ export interface PublicSupportSettings {
 }
 
 export const supportApi = {
-  getFaqs(category?: FaqCategory, query?: string): Promise<Faq[]> {
+  getFaqs(audience?: Exclude<FaqAudience, 'all'>, query?: string): Promise<Faq[]> {
     const params = new URLSearchParams();
-    if (category) params.set('category', category);
+    if (audience) params.set('audience', audience);
     if (query?.trim()) params.set('q', query.trim());
     const queryString = params.toString();
     return apiClient.get<Faq[]>(`/support/faqs${queryString ? `?${queryString}` : ''}`, {

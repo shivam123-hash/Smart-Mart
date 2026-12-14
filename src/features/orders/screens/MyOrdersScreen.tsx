@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
-import { View, StyleSheet, ScrollView, StatusBar, Animated, Image, FlatList, Modal, TouchableWithoutFeedback, Dimensions, RefreshControl, ActivityIndicator, KeyboardAvoidingView, Platform } from 'react-native';
+import { View, StyleSheet, ScrollView, StatusBar, Animated, Image, FlatList, Modal, TouchableWithoutFeedback, Dimensions, RefreshControl, KeyboardAvoidingView, Platform, ActivityIndicator } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -11,18 +11,38 @@ import { ProductDetailPressable } from '../../../shared/components/sharedTransit
 import { useCart } from '../../cart/context/CartContext';
 import { useAuth } from '../../auth/context/AuthContext';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
-import { ApiError } from '../../../shared/api/apiClient';
+import { getApiErrorMessage } from '../../../shared/api/apiClient';
 import { formatPaiseToRupees } from '../../home/services/homeApi';
 import {
   ordersApi,
   mapOrderSummaryToCard,
   resolveOrderItemImage,
+  getOrderStatusGroup,
   MappedOrderCard,
 } from '../services/ordersApi';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 
 const TABS = ['All', 'Ongoing', 'Completed', 'Cancelled'];
+const ORDERS_PAGE_SIZE = 20;
+const TAB_STATUS_FILTERS: Record<string, string[] | undefined> = {
+  All: undefined,
+  Ongoing: [
+    'placed',
+    'pending',
+    'processing',
+    'confirmed',
+    'accepted',
+    'preparing',
+    'packing',
+    'ready_for_pickup',
+    'assigned',
+    'picked_up',
+    'out_for_delivery',
+  ],
+  Completed: ['delivered'],
+  Cancelled: ['cancelled', 'rejected'],
+};
 
 const ORDERS: MappedOrderCard[] = [];
 
@@ -37,7 +57,11 @@ const MyOrdersScreen = ({ navigation }: any) => {
   const [activeTab, setActiveTab] = useState('All');
   const [orders, setOrders] = useState<MappedOrderCard[]>(ORDERS as MappedOrderCard[]);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
+  const orderRequestId = useRef(0);
   const [showRateSheet, setShowRateSheet] = useState(false);
   const [showReorderSheet, setShowReorderSheet] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<any>(null);
@@ -47,33 +71,54 @@ const MyOrdersScreen = ({ navigation }: any) => {
   const [reorderItems, setReorderItems] = useState<any[]>(DEFAULT_REORDER_ITEMS);
   const [reorderStore, setReorderStore] = useState<{ id: string; storeName: string; slug?: string } | null>(null);
 
-  const loadOrders = useCallback(async (isRefresh = false) => {
+  const loadOrders = useCallback(async (isRefresh = false, requestedPage = 1) => {
+    const requestId = ++orderRequestId.current;
     if (!isCustomer) {
       setOrders(ORDERS as MappedOrderCard[]);
+      setHasMore(false);
       return;
     }
-    if (isRefresh) {
+    const pageToLoad = isRefresh ? 1 : requestedPage;
+    if (pageToLoad === 1 && isRefresh) {
       setRefreshing(true);
-    } else {
+    } else if (pageToLoad === 1) {
+      setOrders([]);
       setLoading(true);
+    } else {
+      setLoadingMore(true);
     }
     try {
-      const response = await ordersApi.listOrders({ limit: 30 });
+      const response = await ordersApi.listOrders({
+        page: pageToLoad,
+        limit: ORDERS_PAGE_SIZE,
+        status: TAB_STATUS_FILTERS[activeTab],
+      });
+      if (requestId !== orderRequestId.current) return;
       const mapped = (response.data || []).map(mapOrderSummaryToCard);
-      setOrders(mapped);
+      setOrders((current) => {
+        if (pageToLoad === 1) return mapped;
+        const existingIds = new Set(current.map((order) => order.orderId));
+        return [...current, ...mapped.filter((order) => !existingIds.has(order.orderId))];
+      });
+      setPage(response.meta.page);
+      setHasMore(response.meta.page < response.meta.pages);
     } catch (error) {
-      const msg = error instanceof ApiError ? error.message : 'Unable to load orders';
-      showToast(msg, 'error');
+      if (requestId === orderRequestId.current) {
+        showToast(getApiErrorMessage(error, 'Unable to load orders.'), 'error');
+      }
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (requestId === orderRequestId.current) {
+        setLoading(false);
+        setLoadingMore(false);
+        setRefreshing(false);
+      }
     }
-  }, [isCustomer, showToast]);
+  }, [activeTab, isCustomer, showToast]);
 
   useEffect(() => {
-    loadOrders(false);
+    loadOrders(false, 1);
     const unsubscribe = navigation?.addListener?.('focus', () => {
-      loadOrders(false);
+      loadOrders(true, 1);
     });
     return unsubscribe;
   }, [loadOrders, navigation]);
@@ -82,7 +127,6 @@ const MyOrdersScreen = ({ navigation }: any) => {
   const headerAnim = useRef(new Animated.Value(0)).current;
   const tabsAnim = useRef(new Animated.Value(0)).current;
   const listAnim = useRef(new Animated.Value(0)).current;
-  const defaultItemAnim = useRef(new Animated.Value(1)).current;
   const itemAnims = useRef(ORDERS.map(() => new Animated.Value(0))).current;
 
   // Sheet animations
@@ -141,20 +185,23 @@ const MyOrdersScreen = ({ navigation }: any) => {
     }
   }, [reorderBackdrop, reorderSlide, showReorderSheet]);
 
-  const filteredOrders =
-    activeTab === 'All'
-      ? orders
-      : activeTab === 'Ongoing'
-        ? orders.filter((o) => o.status === 'On the way' || o.status === 'Processing')
-        : activeTab === 'Completed'
-          ? orders.filter((o) => o.status === 'Delivered')
-          : orders.filter((o) => o.status === 'Cancelled');
+  const filteredOrders = orders;
 
-  const getStatusIcon = (status: string) => {
-    if (status === 'Delivered') return 'check-circle';
-    if (status === 'On the way') return 'truck';
-    if (status === 'Processing') return 'clock';
-    return 'x-circle';
+  const getStatusIcon = (rawStatus: string) => {
+    const group = getOrderStatusGroup(rawStatus);
+    if (group === 'completed') return 'check-circle';
+    if (group === 'ongoing') {
+      return ['assigned', 'picked_up', 'out_for_delivery'].includes(rawStatus)
+        ? 'truck'
+        : 'clock';
+    }
+    return group === 'cancelled' ? 'x-circle' : 'alert-circle';
+  };
+
+  const loadNextPage = () => {
+    if (hasMore && !loading && !loadingMore && !refreshing) {
+      void loadOrders(false, page + 1);
+    }
   };
 
   const openRateSheet = (order: any) => {
@@ -189,8 +236,7 @@ const MyOrdersScreen = ({ navigation }: any) => {
         setReorderItems(mappedLines);
       }
     } catch (error) {
-      const msg = error instanceof ApiError ? error.message : 'Unable to load reorder items';
-      showToast(msg, 'error');
+      showToast(getApiErrorMessage(error, 'Unable to load reorder items.'), 'error');
     }
   };
 
@@ -213,8 +259,7 @@ const MyOrdersScreen = ({ navigation }: any) => {
       showToast('Thanks for rating your order!', 'success');
       setShowRateSheet(false);
     } catch (error) {
-      const msg = error instanceof ApiError ? error.message : 'Could not submit rating';
-      showToast(msg, 'error');
+      showToast(getApiErrorMessage(error, 'Could not submit your rating.'), 'error');
     } finally {
       setSubmittingRating(false);
     }
@@ -322,8 +367,11 @@ const MyOrdersScreen = ({ navigation }: any) => {
             keyExtractor={(item) => item.orderId || item.id}
             showsVerticalScrollIndicator={false}
             refreshControl={
-              <RefreshControl refreshing={refreshing} onRefresh={() => loadOrders(true)} colors={['#258B3E']} tintColor="#258B3E" />
+              <RefreshControl refreshing={refreshing} onRefresh={() => loadOrders(true, 1)} colors={['#258B3E']} tintColor="#258B3E" />
             }
+            onEndReached={loadNextPage}
+            onEndReachedThreshold={0.4}
+            ListFooterComponent={loadingMore ? <ActivityIndicator color="#258B3E" /> : undefined}
             contentContainerStyle={[styles.listContent, { paddingBottom: insets.bottom + 24 }]}
             renderItem={({ item, index }) => {
               return (
@@ -339,7 +387,7 @@ const MyOrdersScreen = ({ navigation }: any) => {
                         <LocalizedText style={styles.orderDate}>{item.date}</LocalizedText>
                       </View>
                       <View style={[styles.statusBadge, { backgroundColor: `${item.statusColor}18` }]}>
-                        <Icon name={getStatusIcon(item.status) as any} size={13} color={item.statusColor} style={{ marginRight: 5 }} />
+                        <Icon name={getStatusIcon(item.rawStatus) as any} size={13} color={item.statusColor} style={{ marginRight: 5 }} />
                         <LocalizedText style={[styles.statusText, { color: item.statusColor }]}>{item.status}</LocalizedText>
                       </View>
                     </View>

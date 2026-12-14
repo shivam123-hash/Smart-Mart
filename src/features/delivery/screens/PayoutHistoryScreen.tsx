@@ -6,6 +6,8 @@ import Icon from '@react-native-vector-icons/feather';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../../auth/context/AuthContext';
 import { formatPaiseToRupees } from '../../home/services/homeApi';
+import { getApiErrorMessage } from '../../../shared/api/apiClient';
+import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
 import { deliveryApi, WalletSummary } from '../services/deliveryApi';
 
 const PAYOUTS: {
@@ -18,6 +20,7 @@ const PAYOUTS: {
 
 const PayoutHistoryScreen = ({ navigation }: { navigation: any }) => {
   const { isAuthenticated, user } = useAuth();
+  const { showToast } = useFeedback();
   const isDelivery = isAuthenticated && user?.role === 'delivery';
   const [wallet, setWallet] = useState<WalletSummary | null>(null);
   const [payouts, setPayouts] = useState(PAYOUTS);
@@ -41,11 +44,21 @@ const PayoutHistoryScreen = ({ navigation }: { navigation: any }) => {
         }));
         setPayouts(mapped);
       }
+      const failures = [walletRes, txRes].filter(
+        (result) => result.status === 'rejected',
+      );
+      if (failures.length > 0) {
+        const error = failures[0].status === 'rejected' ? failures[0].reason : undefined;
+        showToast(
+          getApiErrorMessage(error, 'Some payout information could not be loaded.'),
+          'error',
+        );
+      }
     });
     return () => {
       active = false;
     };
-  }, [isDelivery]);
+  }, [isDelivery, showToast]);
 
   const headerAnim = useRef(new Animated.Value(0)).current;
   const balanceAnim = useRef(new Animated.Value(0)).current;

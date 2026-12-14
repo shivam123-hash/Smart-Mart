@@ -18,7 +18,7 @@ import FloatingItems from './FloatingItems';
 import { isValidIdentifier, isValidPassword } from '../utils/authValidation';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
 import { useAuth } from '../context/AuthContext';
-import { ApiError } from '../../../shared/api/apiClient';
+import { getApiErrorMessage } from '../../../shared/api/apiClient';
 
 const { width, height } = Dimensions.get('window');
 
@@ -86,11 +86,10 @@ const LoginScreen = () => {
         );
       }
     } catch (error) {
-      const message =
-        error instanceof ApiError
-          ? error.message
-          : 'Unable to connect to the server. Please try again.';
-      showDialog('Sign in failed', message);
+      showDialog(
+        'Sign in failed',
+        getApiErrorMessage(error, 'Unable to sign in. Please try again.'),
+      );
     } finally {
       setIsLoading(false);
     }

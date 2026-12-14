@@ -127,7 +127,15 @@ export const useHomeEntranceAnimation = (
     } else {
       setIsHeaderLanded(false);
     }
-  }, [isLoading, topInset]);
+  }, [
+    categoryAnims,
+    feedSections,
+    headerOpacity,
+    headerSlideY,
+    initialHeaderY,
+    isLoading,
+    topInset,
+  ]);
 
   return {
     headerStyle: {

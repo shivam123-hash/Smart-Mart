@@ -25,19 +25,19 @@ Discover products, build a cart, verify demo payments, manage orders, and switch
 
 ## Overview
 
-SmartMart is a feature-rich React Native grocery marketplace prototype. It provides a customer shopping experience, sample order lifecycle, delivery-partner interface, localization, biometric locking, animations, and a small Razorpay payment verification server.
+SmartMart is a feature-rich React Native grocery marketplace prototype. It provides a customer shopping experience, sample order lifecycle, delivery-partner interface, localization, biometric locking, animations, and an Express API for authentication, home-screen reads, and customer cart/checkout/payment.
 
 The repository is organized for a small-to-medium mobile application:
 
 - Feature-first source directories
 - Shared components and services
 - Native Android and iOS projects
-- Separate Express payment server
+- Express API server with MongoDB-backed auth, customer home reads, cart, checkout, and Razorpay test payments
 - React Navigation native-stack and bottom-tab navigation
 - Context-based cart and app providers
 - Static/demo data for features without a production backend
 
-> **Current product status:** This is a UI and prototype implementation. Authentication, accounts, products, orders, addresses, payment methods, tracking, and delivery assignments use demo/static/local data unless explicitly backed by the included payment server.
+> **Current product status:** Customer authentication and delivery-partner applications are backed by the included MongoDB/Express API. Read-only store/product browse and search, product details/reviews, store categories, saved-address listing/default selection, recent order summaries, reorder previews, customer carts, checkout, COD, and Razorpay test payments are implemented. Catalogue management, product-review writes, address create/edit/delete, tracking, and delivery assignments remain at mixed prototype/integration stages. The app still defaults to a different API host; Razorpay credentials are restricted to test mode.
 
 ---
 
@@ -47,12 +47,11 @@ The repository is organized for a small-to-medium mobile application:
 
 - Animated three-step onboarding flow
 - Customer or delivery-partner role selection
-- Country/phone-number input
-- Client-side phone validation
-- Demo OTP verification modal
-- Fixed demo OTP: `1234`
+- Customer login with email or 10-digit phone and password
+- Customer signup with 6-digit phone OTP verification and password
+- Delivery-partner application with vehicle selection and pending approval
 - Splash screen animation
-- Automatic role-specific navigation after verification
+- Role-specific navigation after successful login
 - Persistent biometric lock integration
 
 ### Customer discovery and catalog
@@ -332,30 +331,26 @@ Supporting components:
 
 ### Login
 
-- Customer/delivery role selector
-- Country-code picker
-- Phone input
-- Phone-digit validation
-- Demo OTP modal
+- Email or 10-digit phone and password
 - Customer navigation to MainNavigation
-- Delivery navigation to DeliveryNavigation
+- Delivery navigation to DeliveryNavigation after the account is approved
 
 ### Signup
 
 - Full name
-- Persona/role
-- Country code
-- Phone number
-- OTP verification
-- Demo account completion
+- Customer: phone, OTP verification, name, optional email, and password
+- Delivery partner: name, phone, optional email, password, and vehicle type
+- Delivery applications remain pending until approved; applicants cannot log in while pending
 
 ### Validation rules
 
-- Phone number must contain 7–10 digits after punctuation and formatting are removed.
-- Demo OTP must be `1234`.
-- Names, countries, and role selections are validated in the demo flow.
+- Phone number is a 10-digit number.
+- Customer OTP is six digits, expires after five minutes, and allows three attempts.
+- Passwords must be 8–128 characters; common passwords are rejected.
+- Registration tokens are short-lived and single-use.
 
-> Login and signup do not call an authentication server and do not create a real account or JWT session.
+> Auth API setup, MongoDB replica-set requirements, and environment variables are documented in
+> [`server/README.md`](./server/README.md). The mobile API base URL must point to the running API.
 
 ---
 
@@ -503,22 +498,27 @@ The current cart is memory-only and does not persist after an app restart.
 ### Checkout sequence
 
 ```text
-Cart product names + quantities
+Authenticated cart with product IDs
     ↓
-POST /api/payments/orders
+POST /api/v1/checkout/validate
     ↓
-Server validates and recalculates total
+Server prices live catalogue, checks address/serviceability and stock
     ↓
-Razorpay native checkout
+POST /api/v1/checkout (Idempotency-Key)
     ↓
-Razorpay signature response
+Server creates order and reserves online stock (or commits COD stock)
     ↓
-POST /api/payments/verify
+Razorpay native checkout (online only)
     ↓
-Server verifies HMAC, order, payment, amount, and status
+POST /api/v1/payments/:orderId/verify
+    ↓
+Server verifies signature/provider state, captures payment, and commits reserved stock
 ```
 
-A verified checkout does not create a customer order, save delivery data, or update inventory.
+If native checkout closes or fails, the client calls
+`POST /api/v1/payments/:orderId/cancel`; the server checks provider state before releasing the
+reservation and restoring the cart. Payment credentials are test-only, and webhook/refund
+reconciliation is not implemented.
 
 ---
 
@@ -791,125 +791,42 @@ server/src/
 Files:
 
 - `app.js`: Express application and endpoints
-- `paymentDomain.js`: INR catalog, coupon, quantity, and signature rules
+- `home/cartCheckoutRoutes.js`: customer cart, checkout, inventory, and payment lifecycle
+- `home/models.js`: MongoDB catalogue, inventory, cart, address, and order models
 - `server.js`: environment validation and server startup
 
-### Server startup requirements
+### Payment configuration
 
-- `RAZORPAY_KEY_ID`
-- `RAZORPAY_KEY_SECRET`
+Razorpay credentials are optional, but configure both `RAZORPAY_KEY_ID` and
+`RAZORPAY_KEY_SECRET` together. The server rejects keys not prefixed with `rzp_test_`; online
+checkout is unavailable without them. COD checkout remains available where the store accepts it.
 
-Only test-mode keys beginning with `rzp_test_` are allowed. Live keys beginning with `rzp_live_` are rejected to prevent accidental live charges.
+### Commerce API
 
-### Security controls
+All routes below require a customer access token, except `/health`.
 
-- Helmet security headers
-- 10 KB JSON request limit
-- Payment rate limiting: 20 requests per minute
-- Hides the `x-powered-by` header
-- Server-authoritative prices and coupon validation
-- HMAC SHA-256 signature validation
-- Timing-safe signature comparison
-- Payment and order status verification
-- Payment capture verification
+| Method | Route | Purpose |
+|---|---|---|
+| `GET` | `/api/v1/cart` | Read active cart and parked-cart summaries |
+| `POST` | `/api/v1/cart/items` | Add a product by vendor/product ID |
+| `PATCH` | `/api/v1/cart/items/:productId` | Set item quantity |
+| `DELETE` | `/api/v1/cart/items/:productId` | Remove item |
+| `DELETE` | `/api/v1/cart` | Clear active cart |
+| `POST` | `/api/v1/cart/park` | Park active cart |
+| `POST` | `/api/v1/checkout/validate` | Validate cart and return server quote |
+| `POST` | `/api/v1/checkout` | Create idempotent order; requires `Idempotency-Key` |
+| `POST` | `/api/v1/payments/:orderId/verify` | Verify/capture payment and commit reserved stock |
+| `POST` | `/api/v1/payments/:orderId/cancel` | Reconcile payment before cancellation and stock release |
 
----
+Prices are integer paise and are read from the live product collection. Current prototype pricing
+uses 5% tax, ₹20 delivery below ₹299, `SAVE10` (₹10 off above ₹199), and `FRESH15` (15% off,
+capped at ₹50 above ₹299). Confirm those values as business policy before production.
 
-## Payment Server API
-
-## `GET /health`
-
-Health check endpoint.
-
-Response:
-
-```json
-{
-  "status": "ok"
-}
-```
-
-## `POST /api/payments/orders`
-
-Creates a server-calculated Razorpay order.
-
-Request:
-
-```json
-{
-  "items": [
-    {
-      "productName": "Fresh Apples (Fuji)",
-      "quantity": 2
-    }
-  ],
-  "couponCode": "SAVE10"
-}
-```
-
-Response:
-
-```json
-{
-  "orderId": "order_xxx",
-  "amount": 1080,
-  "currency": "INR",
-  "keyId": "rzp_test_xxx"
-}
-```
-
-The server:
-
-- Rejects empty and oversized item lists
-- Rejects unknown products
-- Limits each product to 20 units
-- Rejects duplicate aggregated quantities above 20
-- Recalculates subtotal
-- Adds a ₹2.50 delivery fee
-- Applies coupon rules
-- Returns an amount in paise
-
-## `POST /api/payments/verify`
-
-Request:
-
-```json
-{
-  "orderId": "order_xxx",
-  "paymentId": "pay_xxx",
-  "signature": "64-character-hmac"
-}
-```
-
-The server validates:
-
-- Signature format
-- HMAC SHA-256 signature
-- Payment/order relationship
-- Currency
-- Payment amount
-- Authorized/captured status
-- Order paid status
-- Captured/paid amount
-
----
-
-## Server Product Catalog
-
-The payment server maintains its own authoritative product list in:
-
-```text
-server/src/paymentDomain.js
-```
-
-When the cart catalog changes:
-
-1. Add/update the product name in the server catalog
-2. Add/update the unit price in paise
-3. Keep the mobile payment item name identical to the server key
-4. Add server and mobile tests
-
-The mobile app and server use product names as identifiers for the payment demo. Production implementations should use stable product/SKU IDs.
+Mongo transactions require a replica set. Online checkout reserves inventory; COD decrements stock
+at placement. Payment verification checks the HMAC signature and provider order/payment amounts,
+captures authorized payments server-side, and records the paid state. A one-minute worker
+reconciles expired pending payments. There is no provider webhook or refund workflow, so this
+implementation is not production-ready; late payment reconciliation remains an operational risk.
 
 ---
 
@@ -917,13 +834,14 @@ The mobile app and server use product names as identifiers for the payment demo.
 
 | Data | Current behavior |
 |---|---|
-| Cart items | React context memory only |
-| Customer auth | Demo OTP; no backend session |
-| Product catalog | Static TypeScript/sample data |
+| Customer cart and orders | MongoDB-backed cart and order records; guest cart remains local |
+| Customer auth | MongoDB user records, Argon2id password hashes, JWT access tokens, rotating HttpOnly refresh cookies |
+| Delivery signup | Pending user and delivery-partner records; manual/admin approval is not included in this service |
+| Product catalog | Browse/search/details/review reads use MongoDB; catalogue and review writes are not implemented |
 | Favorites | Sample/static state |
-| Orders | Static/sample UI state |
+| Orders | Recent summaries and reorder previews read MongoDB; checkout/order creation is not implemented |
 | Order tracking | Static five-stage timeline |
-| Addresses | Local/demo UI |
+| Addresses | Saved-address listing/default selection read/write MongoDB; address create/edit/delete is not implemented |
 | Payment methods | Local/demo UI |
 | Delivery jobs | Static/demo UI |
 | Earnings/payouts | Static/sample values |
@@ -931,7 +849,9 @@ The mobile app and server use product names as identifiers for the payment demo.
 | Biometric setting | AsyncStorage |
 | Live payment state | Razorpay server verification only |
 
-The app does not currently include a database, REST account service, real-time order service, or persistent backend.
+The mobile app has no local database. Its API server has MongoDB-backed authentication and home
+read APIs, but cart persistence, checkout/order creation, real-time order state, and several other
+business APIs are not implemented.
 
 ---
 
@@ -1036,7 +956,9 @@ Smart-Mart/
 │   ├── package.json
 │   ├── src/
 │   │   ├── app.js
-│   │   ├── paymentDomain.js
+│   │   ├── home/
+│   │   │   ├── cartCheckoutRoutes.js
+│   │   │   └── models.js
 │   │   └── server.js
 │   └── test/
 └── src/
@@ -1122,7 +1044,7 @@ bundle exec pod install
 npm run ios
 ```
 
-The simulator can normally reach the payment server at:
+The simulator can normally reach the API server at:
 
 ```text
 http://localhost:4001
@@ -1170,44 +1092,49 @@ bundle exec pod install
 npm run ios
 ```
 
-## 6. Configure payment server
+## 6. Configure the API server
 
-Create the server environment file from the example, if present:
+Start a MongoDB replica set for transactional customer registration and delivery applications,
+then create the server environment file:
 
 ```bash
 cp server/.env.example server/.env
 ```
 
-Configure server-only values:
+Set the required database and authentication values in `server/.env`. Generate three independent
+secrets for `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, and `ARGON2_PEPPER`:
 
-```text
-RAZORPAY_KEY_ID=your_rzp_test_key
-RAZORPAY_KEY_SECRET=your_server_secret
-PORT=4001
+```bash
+openssl rand -hex 32
 ```
 
-Never place the secret key inside React Native source or the mobile app.
+Razorpay test credentials are optional. Never place server secrets inside React Native source or
+the mobile app. See [`server/README.md`](./server/README.md) for auth/home routes and production
+OTP configuration. The customer app currently has one global API base URL; switching it to this
+server also redirects unsupported cart, checkout, and other service calls.
 
-## 7. Start payment server
+## 7. Start the API server
 
 ```bash
 npm install --prefix server
 npm --prefix server start
 ```
 
-Expected server URL:
+Expected local API URL:
 
 ```text
-http://localhost:4001
+http://localhost:4001/api/v1
 ```
 
-## 8. Android port forwarding
+Configure the mobile API client to use that URL only when the unsupported service calls are also
+deliberately routed or implemented. For Android emulator access to a host-run API, enable port
+forwarding:
 
 ```bash
 adb reverse tcp:4001 tcp:4001
 ```
 
-## 9. Rebuild native dependencies
+## 8. Rebuild native dependencies
 
 After installing Razorpay or changing native dependencies:
 
@@ -1234,13 +1161,13 @@ npm run ios
 | `npm run lint` | Run ESLint |
 | `npm test` | Run Jest tests |
 
-### Payment server scripts
+### API server scripts
 
 | Command | Purpose |
 |---|---|
-| `npm --prefix server start` | Start Express payment server |
-| `npm --prefix server test` | Run Node server tests |
-| `npm install --prefix server` | Install server dependencies |
+| `npm --prefix server start` | Start the Express API server |
+| `npm --prefix server test` | Run auth, home API, and payment server tests |
+| `npm install --prefix server` | Install API server dependencies |
 
 ---
 
@@ -1272,6 +1199,11 @@ The server uses Node's built-in test runner.
 
 Coverage includes:
 
+- Customer OTP registration
+- Single-use registration tokens
+- Delivery application approval status
+- Login, profile, refresh rotation, and logout
+- OTP attempt limits and role-field rejection
 - Health endpoint
 - Order creation
 - Unknown products
@@ -1295,20 +1227,21 @@ npm --prefix server test
 
 ### Authentication
 
-- Demo OTP is fixed to `1234`
-- No real registration or account backend
-- No JWT access/refresh session
+- Customer registration uses one-time phone verification and a single-use registration token
+- Access tokens are short-lived; refresh tokens rotate in an HttpOnly cookie
+- Delivery-partner applications remain pending until an administrator approves them
+- Production OTP delivery requires MSG91 credentials
 - No password reset
-- No SMS provider
-- No server-side customer authorization
+- The Smart-Mart API implements auth and read-only home APIs; catalogue writes, address CRUD,
+  checkout/order creation, and delivery business APIs remain separate
 
 ### Data persistence
 
 - Cart does not persist across app restarts
-- Addresses are local/demo UI
+- Saved addresses can be read and selected as default from MongoDB; create/edit/delete APIs are not implemented
 - Payment methods are local/demo UI
 - Favorites are seeded/static
-- Orders do not come from an API
+- Recent order summaries and reorder previews are read from MongoDB; checkout/order creation APIs are not implemented
 - Order tracking is simulated
 - Delivery assignments are not live
 - Vehicle-document data is local/demo
@@ -1432,7 +1365,7 @@ Place it in `src/shared/components` only when multiple features use it.
 - Check that port 4001 is not occupied
 - On Android, run `adb reverse tcp:4001 tcp:4001`
 - For a physical iPhone, use a reachable HTTPS/development host
-- Update `PAYMENT_API_BASE_URL` in `src/features/cart/services/paymentApi.ts`
+- Configure the API URL in `src/shared/api/apiClient.ts` for local development
 
 ### Razorpay checkout fails
 
@@ -1458,7 +1391,9 @@ npm run ios
 
 ### OTP does not work
 
-This app uses demo OTP only. Enter `1234`.
+In development, the signup response includes `devOtp`. In production, configure both
+`MSG91_AUTH_KEY` and `MSG91_SENDER_ID` in `server/.env`; production responses never contain the
+OTP.
 
 ---
 

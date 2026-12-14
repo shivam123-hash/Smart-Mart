@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { View, StyleSheet, ScrollView, StatusBar, Animated, Easing, LayoutAnimation, Platform, UIManager, RefreshControl } from 'react-native';
+import { View, StyleSheet, ScrollView, StatusBar, Animated, Easing, LayoutAnimation, Platform, UIManager, RefreshControl, ActivityIndicator } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -151,8 +151,13 @@ const NotificationsScreen = ({ navigation }: any) => {
   );
   const [loading, setLoading] = useState(isAuthenticated);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [serverUnreadCount, setServerUnreadCount] = useState<number | null>(null);
   const [filter, setFilter] = useState<FilterId>('all');
+  const pageRef = useRef(0);
+  const pagesRef = useRef(0);
+  const loadingMoreRef = useRef(false);
+  const requestIdRef = useRef(0);
 
   // Animations
   const headerAnim = useRef(new Animated.Value(0)).current;
@@ -196,28 +201,73 @@ const NotificationsScreen = ({ navigation }: any) => {
     Animated.stagger(40, anims).start();
   }, [filterAnim, headerAnim, itemAnims, listAnim]);
 
-  const loadNotifications = useCallback(async (isRefresh = false) => {
+  const loadNotifications = useCallback(async (isRefresh = false, loadMore = false) => {
     if (!isAuthenticated) {
+      requestIdRef.current += 1;
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+      setRefreshing(false);
       setNotifications(INITIAL_NOTIFICATIONS);
       setServerUnreadCount(null);
+      pageRef.current = 0;
+      pagesRef.current = 0;
+      setLoading(false);
       return;
     }
-    if (isRefresh) {
-      setRefreshing(true);
+    if (loadMore && (loadingMoreRef.current || pageRef.current >= pagesRef.current)) {
+      return;
+    }
+    const requestId = loadMore ? requestIdRef.current : ++requestIdRef.current;
+    const page = loadMore ? pageRef.current + 1 : 1;
+    if (loadMore) {
+      loadingMoreRef.current = true;
+      setLoadingMore(true);
+    } else {
+      pageRef.current = 0;
+      pagesRef.current = 0;
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+      setLoading(true);
+      setRefreshing(isRefresh);
     }
     try {
-      const [listRes, unreadRes] = await Promise.all([
-        notificationsApi.listNotifications({ limit: 30 }),
-        notificationsApi.getUnreadCount().catch(() => null),
-      ]);
-      setNotifications((listRes.data || []).map(mapNotificationRow));
-      setServerUnreadCount(unreadRes ? unreadRes.count : null);
+      const listRes = await notificationsApi.listNotifications({ page, limit: 30 });
+      const unreadRes = loadMore
+        ? null
+        : await notificationsApi.getUnreadCount().catch((error: unknown) => {
+            if (requestId === requestIdRef.current) {
+              showToast(
+                error instanceof ApiError ? error.message : 'Could not load unread notification count',
+                'error',
+              );
+            }
+            return null;
+          });
+      if (requestId !== requestIdRef.current) return;
+      const mapped = (listRes.data || []).map(mapNotificationRow);
+      setNotifications((prev) => {
+        if (!loadMore) return mapped;
+        const existingIds = new Set(prev.map((item) => item.id));
+        return [...prev, ...mapped.filter((item) => !existingIds.has(item.id))];
+      });
+      pageRef.current = listRes.meta.page;
+      pagesRef.current = listRes.meta.pages;
+      if (!loadMore) setServerUnreadCount(unreadRes ? unreadRes.count : null);
     } catch (error) {
-      const msg = error instanceof ApiError ? error.message : 'Could not load notifications';
-      showToast(msg, 'error');
+      if (requestId === requestIdRef.current) {
+        const msg = error instanceof ApiError ? error.message : 'Could not load notifications';
+        showToast(msg, 'error');
+      }
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (requestId === requestIdRef.current) {
+        if (loadMore) {
+          loadingMoreRef.current = false;
+          setLoadingMore(false);
+        } else {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
     }
   }, [isAuthenticated, showToast]);
 
@@ -284,25 +334,39 @@ const NotificationsScreen = ({ navigation }: any) => {
     setFilter(id);
   };
 
-  const markAllRead = () => {
+  const markAllRead = async () => {
     if (unreadCount === 0) return;
+    const previousNotifications = notifications;
+    const previousUnreadCount = unreadCount;
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
     setServerUnreadCount(0);
     if (isAuthenticated) {
-      notificationsApi.markAllRead().catch(() => {
-        showToast('Could not mark all notifications as read', 'error');
-      });
+      try {
+        await notificationsApi.markAllRead();
+      } catch (error) {
+        setNotifications(previousNotifications);
+        setServerUnreadCount(previousUnreadCount);
+        showToast(error instanceof ApiError ? error.message : 'Could not mark all notifications as read', 'error');
+      }
     }
   };
 
-  const handlePress = (item: NotificationItem) => {
+  const handlePress = async (item: NotificationItem) => {
     if (!item.read) {
       setNotifications((prev) =>
         prev.map((n) => (n.id === item.id ? { ...n, read: true } : n))
       );
       setServerUnreadCount((prev) => (prev !== null ? Math.max(0, prev - 1) : null));
       if (isAuthenticated) {
-        notificationsApi.markRead(item.id).catch(() => {});
+        try {
+          await notificationsApi.markRead(item.id);
+        } catch (error) {
+          setNotifications((prev) =>
+            prev.map((n) => (n.id === item.id ? { ...n, read: false } : n))
+          );
+          setServerUnreadCount((prev) => (prev !== null ? prev + 1 : null));
+          showToast(error instanceof ApiError ? error.message : 'Could not mark notification as read', 'error');
+        }
       }
     }
     if (item.type === 'order' && item.orderId) {
@@ -312,39 +376,64 @@ const NotificationsScreen = ({ navigation }: any) => {
     }
   };
 
-  const removeNotification = (id: string) => {
+  const removeNotification = async (id: string) => {
     animateLayout();
-    const target = notifications.find((n) => n.id === id);
+    const targetIndex = notifications.findIndex((n) => n.id === id);
+    const target = targetIndex >= 0 ? notifications[targetIndex] : undefined;
+    const previousUnreadCount = unreadCount;
     setNotifications((prev) => prev.filter((n) => n.id !== id));
     if (target && !target.read) {
       setServerUnreadCount((prev) => (prev !== null ? Math.max(0, prev - 1) : null));
     }
     if (isAuthenticated) {
-      notificationsApi.deleteNotification(id).catch(() => {});
+      try {
+        await notificationsApi.deleteNotification(id);
+        await loadNotifications(false);
+      } catch (error) {
+        if (target) {
+          setNotifications((prev) => {
+            if (prev.some((item) => item.id === id)) return prev;
+            const restored = [...prev];
+            restored.splice(Math.min(targetIndex, restored.length), 0, target);
+            return restored;
+          });
+        }
+        setServerUnreadCount(previousUnreadCount);
+        showToast(error instanceof ApiError ? error.message : 'Could not delete notification', 'error');
+      }
     }
   };
 
   const clearAll = () => {
+    const previousPage = pageRef.current;
+    const previousPages = pagesRef.current;
+    requestIdRef.current += 1;
+    loadingMoreRef.current = false;
+    pageRef.current = 0;
+    pagesRef.current = 0;
     Animated.timing(listAnim, {
       toValue: 0,
       duration: 200,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
     }).start(() => {
+      const previousNotifications = notifications;
+      const previousUnreadCount = unreadCount;
       animateLayout();
       setNotifications([]);
       setServerUnreadCount(0);
+      setLoadingMore(false);
       listAnim.setValue(1);
+      if (isAuthenticated) {
+        notificationsApi.clearAllNotifications().catch((error: unknown) => {
+          setNotifications(previousNotifications);
+          setServerUnreadCount(previousUnreadCount);
+          pageRef.current = previousPage;
+          pagesRef.current = previousPages;
+          showToast(error instanceof ApiError ? error.message : 'Could not clear notifications', 'error');
+        });
+      }
     });
-    if (isAuthenticated) {
-      notificationsApi.clearAllNotifications().catch(() => {});
-    }
-  };
-
-  // Entrance anim lookup (new items fall back to fully visible)
-  const getAnim = (id: string) => {
-    const idx = INITIAL_NOTIFICATIONS.findIndex((n) => n.id === id);
-    return idx >= 0 ? itemAnims[idx] : null;
   };
 
   return (
@@ -392,6 +481,13 @@ const NotificationsScreen = ({ navigation }: any) => {
 
       <ScrollView
         showsVerticalScrollIndicator={false}
+        scrollEventThrottle={300}
+        onScroll={({ nativeEvent }) => {
+          const nearBottom =
+            nativeEvent.contentOffset.y + nativeEvent.layoutMeasurement.height >=
+            nativeEvent.contentSize.height - 200;
+          if (nearBottom) loadNotifications(false, true);
+        }}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -549,6 +645,11 @@ const NotificationsScreen = ({ navigation }: any) => {
             </View>
           </View>
         ))}
+        {loadingMore && (
+          <View style={styles.loadingMore}>
+            <ActivityIndicator size="small" color="#258B3E" />
+          </View>
+        )}
       </ScrollView>
     </View>
   );
@@ -589,6 +690,10 @@ const styles = StyleSheet.create({
   scrollContent: {
     paddingHorizontal: 16,
     paddingTop: 20,
+  },
+  loadingMore: {
+    paddingVertical: 16,
+    alignItems: 'center',
   },
 
   // Summary

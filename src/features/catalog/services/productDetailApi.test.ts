@@ -135,4 +135,22 @@ describe('productDetailApi', () => {
     await productDetailApi.removeFromWishlist('prod-2');
     expect(fetchMock).toHaveBeenCalledTimes(6);
   });
+
+  it('fetches store reviews from the store review endpoint', async () => {
+    const fetchMock = jest.fn().mockResolvedValue(
+      mockJsonResponse(200, {
+        data: [{ id: 'review-1', rating: 4, authorName: 'Asha K.' }],
+        meta: { total: 1, page: 1, limit: 10, pages: 1 },
+        summary: { average: 4, count: 1 },
+      }),
+    );
+    globalThis.fetch = fetchMock;
+
+    const page = await productDetailApi.getStoreReviews('store-1');
+
+    expect(page.summary).toEqual({ average: 4, count: 1 });
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'http://49.13.70.253:9988/api/v1/stores/store-1/reviews?limit=10',
+    );
+  });
 });

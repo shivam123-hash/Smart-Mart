@@ -3,7 +3,7 @@ import type { SessionUser } from '../../auth/services/authApi';
 
 export interface UpdateProfilePayload {
   name?: string;
-  email?: string;
+  email?: string | null;
   phoneToken?: string;
   currentPassword?: string;
 }
@@ -19,8 +19,11 @@ export const profileApi = {
     if (payload.name !== undefined && payload.name.trim().length > 0) {
       body.name = payload.name.trim();
     }
-    if (payload.email !== undefined && payload.email.trim().length > 0) {
-      body.email = payload.email.trim().toLowerCase();
+    if (payload.email !== undefined) {
+      body.email =
+        payload.email === null || payload.email.trim().length === 0
+          ? null
+          : payload.email.trim().toLowerCase();
     }
     if (payload.phoneToken !== undefined && payload.phoneToken.trim().length > 0) {
       body.phoneToken = payload.phoneToken.trim();

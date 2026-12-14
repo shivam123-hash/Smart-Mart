@@ -1013,56 +1013,62 @@ export const SharedTransitionOverlay = ({
 
             {/* Similar Products Grid */}
             <LocalizedText style={styles.sectionTitle}>Similar Products</LocalizedText>
-            <View style={styles.similarProductsGrid}>
-              {similarProducts.map((prod) => (
-                <View
-                  key={prod.id}
-                  ref={(ref) => {
-                    similarCardRefs.current[prod.id] = ref;
-                  }}
-                  collapsable={false}
-                  style={styles.similarCard}
-                >
-                  <TouchableOpacity
-                    style={styles.favoriteIcon}
-                    onPress={() => toggleFavorite(prod)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Toggle favorite for ${prod.name}`}
+            {similarProducts.length === 0 ? (
+              <LocalizedText style={styles.emptyReviewsText}>No similar products found</LocalizedText>
+            ) : (
+              <View style={styles.similarProductsGrid}>
+                {similarProducts.map((prod) => (
+                  <View
+                    key={prod.id}
+                    ref={(ref) => {
+                      similarCardRefs.current[prod.id] = ref;
+                    }}
+                    collapsable={false}
+                    style={styles.similarCard}
                   >
-                    <Icon
-                      name="heart"
-                      size={18}
-                      color={isProductFavorite(prod.id) ? '#ef4444' : '#1a1a1a'}
-                    />
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    activeOpacity={0.8}
-                    onPress={() => openSimilarProduct(prod)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`View ${prod.name}`}
-                  >
-                    <Image source={{ uri: prod.image }} style={styles.similarImage} resizeMode="contain" />
-                    <LocalizedText style={styles.similarName} numberOfLines={2}>
-                      {prod.name}
-                    </LocalizedText>
-                    <LocalizedText style={styles.similarSize}>{prod.size}</LocalizedText>
-                  </TouchableOpacity>
-                  <View style={styles.similarPriceRow}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                      <LocalizedText style={styles.similarCurrentPrice}>{prod.price}</LocalizedText>
-                      <LocalizedText style={styles.similarOriginalPrice}>{prod.originalPrice}</LocalizedText>
-                    </View>
                     <TouchableOpacity
-                      style={styles.similarAddBtn}
-                      onPress={() => addProduct(prod)}
+                      style={styles.favoriteIcon}
+                      onPress={() => toggleFavorite(prod)}
                       accessibilityRole="button"
+                      accessibilityLabel={`Toggle favorite for ${prod.name}`}
                     >
-                      <LocalizedText style={styles.similarAddBtnText}>Add</LocalizedText>
+                      <Icon
+                        name="heart"
+                        size={16}
+                        color={isProductFavorite(prod.id) ? '#ef4444' : '#1a1a1a'}
+                      />
                     </TouchableOpacity>
+                    <TouchableOpacity
+                      activeOpacity={0.8}
+                      onPress={() => openSimilarProduct(prod)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`View ${prod.name}`}
+                    >
+                      <View style={styles.similarImageBox}>
+                        <Image source={{ uri: prod.image }} style={styles.similarImage} resizeMode="cover" />
+                      </View>
+                      <LocalizedText style={styles.similarName} numberOfLines={2}>
+                        {prod.name}
+                      </LocalizedText>
+                      <LocalizedText style={styles.similarSize}>{prod.size}</LocalizedText>
+                    </TouchableOpacity>
+                    <View style={styles.similarPriceRow}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                        <LocalizedText style={styles.similarCurrentPrice}>{prod.price}</LocalizedText>
+                        <LocalizedText style={styles.similarOriginalPrice}>{prod.originalPrice}</LocalizedText>
+                      </View>
+                      <TouchableOpacity
+                        style={styles.similarAddBtn}
+                        onPress={() => addProduct(prod)}
+                        accessibilityRole="button"
+                      >
+                        <LocalizedText style={styles.similarAddBtnText}>Add</LocalizedText>
+                      </TouchableOpacity>
+                    </View>
                   </View>
-                </View>
-              ))}
-            </View>
+                ))}
+              </View>
+            )}
 
             <View style={{ height: 40 }} />
           </Animated.View>
@@ -1619,24 +1625,46 @@ const styles = StyleSheet.create({
   },
   similarProductsGrid: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
   },
   similarCard: {
     width: '48%',
     backgroundColor: '#f8f8f8',
-    borderRadius: 20,
-    padding: 15,
+    borderRadius: 18,
+    padding: 12,
+    marginBottom: 12,
   },
   favoriteIcon: {
     position: 'absolute',
-    top: 15,
-    right: 15,
-    zIndex: 1,
+    top: 18,
+    right: 18,
+    zIndex: 2,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(255, 255, 255, 0.92)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.08,
+    shadowRadius: 4,
+    elevation: 2,
+  },
+  similarImageBox: {
+    width: '100%',
+    height: 96,
+    borderRadius: 12,
+    backgroundColor: '#ffffff',
+    overflow: 'hidden',
+    marginBottom: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   similarImage: {
     width: '100%',
-    height: 90,
-    marginBottom: 15,
+    height: '100%',
   },
   similarName: {
     fontSize: 14,

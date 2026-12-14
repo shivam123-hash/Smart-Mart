@@ -1,4 +1,10 @@
-import { setAccessToken, setApiBaseUrl, setWebBaseUrl } from '../../../shared/api/apiClient';
+import {
+  ApiError,
+  getApiErrorMessage,
+  setAccessToken,
+  setApiBaseUrl,
+  setWebBaseUrl,
+} from '../../../shared/api/apiClient';
 import { cartApi, resolveCartImage } from './cartApi';
 
 function mockJsonResponse(status: number, body?: unknown) {
@@ -31,6 +37,29 @@ describe('cartApi', () => {
     expect(resolveCartImage('/products/apple.jpg')).toBe(
       'http://49.13.70.253:9989/products/apple.jpg',
     );
+  });
+
+  it('turns network and server errors into useful customer messages', async () => {
+    expect(
+      getApiErrorMessage(new TypeError('Network request failed')),
+    ).toBe('Could not connect to the service. Check your internet connection and try again.');
+    expect(getApiErrorMessage(new ApiError('Internal Server Error', 500))).toBe(
+      'The service is temporarily unavailable. Please try again shortly.',
+    );
+
+    globalThis.fetch = jest.fn().mockRejectedValue(new TypeError('Network request failed'));
+    await expect(cartApi.getCart()).rejects.toMatchObject({
+      message: 'Could not connect to the service. Check your internet connection and try again.',
+      code: 'NETWORK_ERROR',
+    });
+
+    globalThis.fetch = jest.fn().mockResolvedValue(
+      mockJsonResponse(409, { detail: 'Only 2 left in stock.' }),
+    );
+    await expect(cartApi.getCart()).rejects.toMatchObject({
+      message: 'Only 2 left in stock.',
+      status: 409,
+    });
   });
 
   it('performs full cart CRUD and park operations', async () => {
@@ -111,7 +140,8 @@ describe('cartApi', () => {
           },
         }),
       )
-      .mockResolvedValueOnce(mockJsonResponse(200, { status: 'paid' }));
+      .mockResolvedValueOnce(mockJsonResponse(200, { status: 'paid' }))
+      .mockResolvedValueOnce(mockJsonResponse(200, { status: 'cancelled' }));
 
     globalThis.fetch = fetchMock;
 
@@ -140,5 +170,9 @@ describe('cartApi', () => {
       signature: 'sig_123',
     });
     expect(verified.status).toBe('paid');
+
+    const cancelled = await cartApi.cancelPayment('o1');
+    expect(cancelled.status).toBe('cancelled');
+    expect(fetchMock.mock.calls[3][0]).toContain('/payments/o1/cancel');
   });
 });

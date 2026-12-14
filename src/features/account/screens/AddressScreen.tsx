@@ -7,7 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../../auth/context/AuthContext';
 import { ListRowsSkeleton } from '../../../shared/components/ShimmerSkeleton';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
-import { ApiError } from '../../../shared/api/apiClient';
+import { getApiErrorMessage } from '../../../shared/api/apiClient';
 import { addressApi, type AddressView } from '../services/addressApi';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
@@ -21,6 +21,7 @@ const AddressScreen = ({ navigation }: any) => {
   const { showDialog, showToast } = useFeedback();
   const [addresses, setAddresses] = useState<any[]>(INITIAL_ADDRESSES);
   const [loadingAddresses, setLoadingAddresses] = useState(isCustomer);
+  const [addressLoadError, setAddressLoadError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState('');
   const [isSavingDefault, setIsSavingDefault] = useState(false);
 
@@ -28,6 +29,7 @@ const AddressScreen = ({ navigation }: any) => {
     if (!isCustomer) {
       return;
     }
+    setAddressLoadError(null);
     try {
       const list = await addressApi.listAddresses();
       const mapped = list.map((addr: AddressView) => ({
@@ -40,16 +42,19 @@ const AddressScreen = ({ navigation }: any) => {
         raw: addr,
       }));
       setAddresses(mapped);
+      setAddressLoadError(null);
       if (mapped.length > 0) {
         const def = mapped.find((a) => a.isDefault) ?? mapped[0];
         setSelectedId(def.id);
       }
-    } catch {
-      // Keep existing state if offline
+    } catch (error) {
+      const message = getApiErrorMessage(error, 'Could not load your saved addresses.');
+      setAddressLoadError(message);
+      showToast(message, 'error');
     } finally {
       setLoadingAddresses(false);
     }
-  }, [isCustomer, user?.name]);
+  }, [isCustomer, showToast, user?.name]);
 
   useEffect(() => {
     loadAddresses();
@@ -91,7 +96,9 @@ const AddressScreen = ({ navigation }: any) => {
         selectionScales[addr.id] = new Animated.Value(1);
       }
     });
+  }, [addresses, selectionScales]);
 
+  useEffect(() => {
     Animated.sequence([
       Animated.timing(headerAnim, {
         toValue: 1,
@@ -155,7 +162,14 @@ const AddressScreen = ({ navigation }: any) => {
       delay: 280,
       useNativeDriver: true,
     }).start();
-  }, []);
+  }, [
+    addButtonAnim,
+    bottomBarAnim,
+    currentLocationAnim,
+    headerAnim,
+    itemAnims,
+    sectionTitleAnim,
+  ]);
 
   // Current Location Sheet animation
   useEffect(() => {
@@ -187,7 +201,7 @@ const AddressScreen = ({ navigation }: any) => {
         }),
       ]).start();
     }
-  }, [showCurrentLocation]);
+  }, [currentLocBackdrop, currentLocSlide, showCurrentLocation]);
 
   // Delete Sheet animation
   useEffect(() => {
@@ -219,7 +233,7 @@ const AddressScreen = ({ navigation }: any) => {
         }),
       ]).start();
     }
-  }, [showDeleteSheet]);
+  }, [deleteBackdrop, deleteSlide, showDeleteSheet]);
 
   const handleSelect = (id: string) => {
     if (selectionScales[id]) {
@@ -241,6 +255,8 @@ const AddressScreen = ({ navigation }: any) => {
   };
 
   const handleSetDefault = async (id: string) => {
+    const previousAddresses = addresses;
+    const previousSelectedId = selectedId;
     setAddresses((prev) =>
       prev.map((addr) => ({
         ...addr,
@@ -251,8 +267,10 @@ const AddressScreen = ({ navigation }: any) => {
     if (isCustomer) {
       try {
         await addressApi.updateAddress(id, { isDefault: true });
-      } catch {
-        // Ignore network error; confirmLocation will retry
+      } catch (error) {
+        setAddresses(previousAddresses);
+        setSelectedId(previousSelectedId);
+        showToast(getApiErrorMessage(error, 'Could not update your default address.'), 'error');
       }
     }
   };
@@ -273,8 +291,7 @@ const AddressScreen = ({ navigation }: any) => {
         await addressApi.deleteAddress(id);
         showToast('Address deleted', 'info');
       } catch (error) {
-        const message =
-          error instanceof ApiError ? error.message : 'Unable to delete address.';
+        const message = getApiErrorMessage(error, 'Unable to delete address.');
         showDialog('Delete failed', message);
         setShowDeleteSheet(false);
         return;
@@ -421,6 +438,19 @@ const AddressScreen = ({ navigation }: any) => {
         {/* Address Cards */}
         {loadingAddresses && addresses.length === 0 ? (
           <ListRowsSkeleton count={3} />
+        ) : addresses.length === 0 && addressLoadError ? (
+          <View style={styles.emptyAddressesCard} accessibilityLiveRegion="polite">
+            <Icon name="alert-circle" size={24} color="#b91c1c" />
+            <LocalizedText style={styles.emptyAddressesTitle}>Could not load addresses</LocalizedText>
+            <LocalizedText style={styles.emptyAddressesSubtitle}>{addressLoadError}</LocalizedText>
+            <TouchableOpacity
+              onPress={loadAddresses}
+              style={styles.retryAddressButton}
+              accessibilityRole="button"
+            >
+              <LocalizedText style={styles.retryAddressText}>Try again</LocalizedText>
+            </TouchableOpacity>
+          </View>
         ) : addresses.length === 0 ? (
           <View style={styles.emptyAddressesCard}>
             <Icon name="map-pin" size={24} color="#258B3E" />
@@ -588,10 +618,7 @@ const AddressScreen = ({ navigation }: any) => {
                 await addressApi.updateAddress(selectedId, { isDefault: true });
                 showToast('Default delivery address updated', 'success');
               } catch (error) {
-                const message =
-                  error instanceof ApiError
-                    ? error.message
-                    : 'Unable to set default address.';
+                const message = getApiErrorMessage(error, 'Unable to set default address.');
                 showDialog('Update failed', message);
                 setIsSavingDefault(false);
                 return;
@@ -1099,6 +1126,18 @@ const styles = StyleSheet.create({
     fontFamily: 'Poppins-Regular',
     color: '#6b7280',
     textAlign: 'center',
+  },
+  retryAddressButton: {
+    marginTop: 14,
+    paddingHorizontal: 18,
+    paddingVertical: 9,
+    borderRadius: 10,
+    backgroundColor: '#258B3E',
+  },
+  retryAddressText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontFamily: 'Poppins-Bold',
   },
 });
 

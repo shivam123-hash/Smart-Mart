@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import LocalizedText from '../../shared/i18n/LocalizedText';
 import { Animated, Easing, PermissionsAndroid, Platform, RefreshControl, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import TouchableOpacity from '../../shared/components/AnimatedTouchableOpacity';
 import { AnimatedCardEntrance } from '../../shared/components/AnimatedCardEntrance';
 import { createBottomTabNavigator, BottomTabBarProps } from '@react-navigation/bottom-tabs';
@@ -9,6 +10,8 @@ import FloatingPillTabBar from './FloatingPillTabBar';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import LogoutBottomSheet from '../../features/account/components/LogoutBottomSheet';
 import { useAuth } from '../../features/auth/context/AuthContext';
+import { profileApi } from '../../features/account/services/profileApi';
+import { getApiErrorMessage } from '../../shared/api/apiClient';
 import { OrderListSkeleton } from '../../shared/components/ShimmerSkeleton';
 import {
   formatPaiseToRupees,
@@ -1399,7 +1402,8 @@ const DELIVERY_PROFILE_OPTIONS: DeliveryProfileOption[] = [
 ];
 
 const DeliveryProfileScreen = ({ navigation }: { navigation: any }) => {
-  const { user, logout } = useAuth();
+  const { user, logout, refreshProfile } = useAuth();
+  const { showToast } = useFeedback();
   const [showLogout, setShowLogout] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const headerAnim = useRef(new Animated.Value(0)).current;
@@ -1410,6 +1414,28 @@ const DeliveryProfileScreen = ({ navigation }: { navigation: any }) => {
   const optionPressScales = useRef(
     DELIVERY_PROFILE_OPTIONS.map(() => new Animated.Value(1)),
   ).current;
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      profileApi
+        .getProfile()
+        .then((profile) => {
+          if (active) void refreshProfile(profile);
+        })
+        .catch((error) => {
+          if (active) {
+            showToast(
+              getApiErrorMessage(error, 'Could not refresh your profile.'),
+              'error',
+            );
+          }
+        });
+      return () => {
+        active = false;
+      };
+    }, [refreshProfile, showToast]),
+  );
 
   useEffect(() => {
     const entrance = Animated.stagger(80, [

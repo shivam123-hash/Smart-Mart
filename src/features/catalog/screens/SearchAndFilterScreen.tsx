@@ -5,6 +5,7 @@ import { View, StyleSheet, ScrollView, StatusBar, Animated, Dimensions, FlatList
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { getApiErrorMessage } from '../../../shared/api/apiClient';
 import { SharedProductCard } from '../../../shared/components/sharedTransition';
 import { ProductGridSkeleton } from '../../../shared/components/ShimmerSkeleton';
 import { AnimatedCardEntrance } from '../../../shared/components/AnimatedCardEntrance';
@@ -38,6 +39,8 @@ const SearchAndFilterScreen = ({ navigation, route }: any) => {
   const [showFilters, setShowFilters] = useState(openFiltersParam);
   const [allProducts, setAllProducts] = useState<any[]>(ALL_PRODUCTS);
   const [isLoading, setIsLoading] = useState(true);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
   const [results, setResults] = useState<any[]>([]);
 
   useEffect(() => {
@@ -45,6 +48,7 @@ const SearchAndFilterScreen = ({ navigation, route }: any) => {
     const trimmed = query.trim();
     const timer = setTimeout(() => {
       setIsLoading(true);
+      setSearchError(null);
       homeApi
         .searchProducts({
           q: trimmed.length >= 2 ? trimmed : undefined,
@@ -59,7 +63,11 @@ const SearchAndFilterScreen = ({ navigation, route }: any) => {
           }));
           setAllProducts(mapped);
         })
-        .catch(() => {})
+        .catch((error) => {
+          if (active) {
+            setSearchError(getApiErrorMessage(error, 'Could not load search results.'));
+          }
+        })
         .finally(() => {
           if (active) setIsLoading(false);
         });
@@ -69,7 +77,7 @@ const SearchAndFilterScreen = ({ navigation, route }: any) => {
       active = false;
       clearTimeout(timer);
     };
-  }, [query, selectedCategory]);
+  }, [query, selectedCategory, retryCount]);
 
   // Animations
   const headerAnim = useRef(new Animated.Value(0)).current;
@@ -92,12 +100,16 @@ const SearchAndFilterScreen = ({ navigation, route }: any) => {
       }),
     ]).start();
 
+    let focusTimer: ReturnType<typeof setTimeout> | undefined;
     if (!openFiltersParam) {
-      setTimeout(() => {
+      focusTimer = setTimeout(() => {
         searchInputRef.current?.focus();
       }, 300);
     }
-  }, [openFiltersParam]);
+    return () => {
+      if (focusTimer) clearTimeout(focusTimer);
+    };
+  }, [contentAnim, headerAnim, openFiltersParam]);
 
   useEffect(() => {
     // Filter products
@@ -392,6 +404,18 @@ const SearchAndFilterScreen = ({ navigation, route }: any) => {
                 {results.length} {results.length === 1 ? 'result' : 'results'} found
               </LocalizedText>
             </View>
+            {searchError && (
+              <View style={styles.searchErrorBanner} accessibilityLiveRegion="polite">
+                <Icon name="alert-circle" size={16} color="#b91c1c" />
+                <LocalizedText style={styles.searchErrorText}>{searchError}</LocalizedText>
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  onPress={() => setRetryCount((count) => count + 1)}
+                >
+                  <LocalizedText style={styles.searchRetryText}>Retry</LocalizedText>
+                </TouchableOpacity>
+              </View>
+            )}
 
             {isLoading ? (
               <ProductGridSkeleton count={6} />
@@ -616,6 +640,27 @@ const styles = StyleSheet.create({
     fontFamily: 'Poppins-Bold',
     color: '#1a1a1a',
     marginBottom: 8,
+  },
+  searchErrorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: HORIZONTAL_PADDING,
+    marginBottom: 10,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: '#fef2f2',
+  },
+  searchErrorText: {
+    flex: 1,
+    color: '#991b1b',
+    fontSize: 12,
+    fontFamily: 'Poppins-Medium',
+  },
+  searchRetryText: {
+    color: '#1A632C',
+    fontSize: 12,
+    fontFamily: 'Poppins-Bold',
   },
   emptySubtitle: {
     fontSize: 14,

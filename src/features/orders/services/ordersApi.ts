@@ -40,9 +40,9 @@ export interface OrderDetail extends OrderSummary {
     city: string;
     state?: string | null;
     pincode: string;
-    location: { lat: number; lng: number };
+    location: { lat: number; lng: number } | null;
     phone: string;
-  };
+  } | null;
   statusHistory: {
     from: string | null;
     to: string;
@@ -73,6 +73,18 @@ export interface PaginatedOrders {
     limit: number;
     pages: number;
   };
+}
+
+export interface OrderCancellationResult {
+  orderId: string;
+  status: string;
+  payment: { method: string; status: string };
+  statusHistory: OrderDetail['statusHistory'];
+  cancellation: {
+    by: string | null;
+    reason: string | null;
+    at: string | null;
+  } | null;
 }
 
 export interface ReorderPreviewLine {
@@ -111,7 +123,7 @@ export interface TrackView {
     location: { lat: number; lng: number } | null;
   } | null;
   drop?: {
-    location: { lat: number; lng: number };
+    location: { lat: number; lng: number } | null;
     line1: string;
     city: string;
     pincode: string;
@@ -143,18 +155,48 @@ export interface MappedOrderCard {
 
 const FALLBACK_ORDER_IMAGE = 'https://cdn-icons-png.flaticon.com/512/2553/2553691.png';
 
+export type OrderStatusGroup = 'ongoing' | 'completed' | 'cancelled' | 'other';
+
+export function getOrderStatusGroup(rawStatus: string): OrderStatusGroup {
+  switch (rawStatus.trim().toLowerCase()) {
+    case 'delivered':
+      return 'completed';
+    case 'cancelled':
+    case 'rejected':
+      return 'cancelled';
+    case 'placed':
+    case 'pending':
+    case 'processing':
+    case 'confirmed':
+    case 'accepted':
+    case 'preparing':
+    case 'packing':
+    case 'ready_for_pickup':
+    case 'assigned':
+    case 'picked_up':
+    case 'out_for_delivery':
+      return 'ongoing';
+    default:
+      return 'other';
+  }
+}
+
 export function formatOrderStatusLabel(rawStatus: string): { label: string; color: string } {
-  const s = rawStatus.toLowerCase();
-  if (s === 'delivered') {
+  const status = rawStatus.trim().toLowerCase();
+  const group = getOrderStatusGroup(status);
+  if (group === 'completed') {
     return { label: 'Delivered', color: '#258B3E' };
   }
-  if (s === 'cancelled' || s === 'rejected') {
-    return { label: 'Cancelled', color: '#ff4d4f' };
+  if (group === 'cancelled') {
+    return { label: status === 'rejected' ? 'Rejected' : 'Cancelled', color: '#ff4d4f' };
   }
-  if (s === 'assigned' || s === 'picked_up' || s === 'out_for_delivery') {
+  if (['assigned', 'picked_up', 'out_for_delivery'].includes(status)) {
     return { label: 'On the way', color: '#4A90E2' };
   }
-  return { label: 'Processing', color: '#F39C12' };
+  if (group === 'ongoing') {
+    return { label: 'Processing', color: '#F39C12' };
+  }
+  return { label: 'Status unavailable', color: '#6b7280' };
 }
 
 export function mapOrderSummaryToCard(summary: OrderSummary): MappedOrderCard {
@@ -202,8 +244,8 @@ export const ordersApi = {
     return apiClient.get<OrderDetail>(`/orders/${encodeURIComponent(orderId)}`);
   },
 
-  cancelOrder(orderId: string, reason: string): Promise<OrderDetail> {
-    return apiClient.post<OrderDetail>(`/orders/${encodeURIComponent(orderId)}/cancel`, {
+  cancelOrder(orderId: string, reason: string): Promise<OrderCancellationResult> {
+    return apiClient.post<OrderCancellationResult>(`/orders/${encodeURIComponent(orderId)}/cancel`, {
       reason: reason.trim(),
     });
   },

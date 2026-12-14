@@ -18,6 +18,8 @@ import {
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { getApiErrorMessage } from '../../../shared/api/apiClient';
+import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
 import { SharedProductCard } from '../../../shared/components/sharedTransition';
 import { HomeSkeleton, useHomeEntranceAnimation, AnimatedSectionWrapper } from '../components/animations';
 import { useAuth } from '../../auth/context/AuthContext';
@@ -122,6 +124,7 @@ const SAVED_ADDRESSES: HomeSavedAddress[] = [];
 
 const HomeScreen = ({ navigation }: any) => {
   const { isAuthenticated, user } = useAuth();
+  const { showToast } = useFeedback();
   const isCustomer = isAuthenticated && user?.role === 'customer';
   const { itemCount } = useCart();
   const cartBadgeScale = useRef(new Animated.Value(1)).current;
@@ -180,6 +183,18 @@ const HomeScreen = ({ navigation }: any) => {
           return;
         }
 
+        const failures: unknown[] = [];
+        if (productsRes.status === 'rejected') failures.push(productsRes.reason);
+        if (storesRes.status === 'rejected') failures.push(storesRes.reason);
+        if (addressesRes.status === 'rejected') failures.push(addressesRes.reason);
+        if (ordersRes.status === 'rejected') failures.push(ordersRes.reason);
+        if (failures.length > 0) {
+          showToast(
+            `Some home content could not be loaded. ${getApiErrorMessage(failures[0])}`,
+            'error',
+          );
+        }
+
         if (productsRes.status === 'rejected') {
           console.warn('[HomeScreen] GET /products failed ->', productsRes.reason);
         }
@@ -227,8 +242,11 @@ const HomeScreen = ({ navigation }: any) => {
               console.log('[HomeScreen] Categories ->', flattened);
               setCategories(flattened);
             }
-          } catch {
-            // Keep default categories on failure
+          } catch (error) {
+            showToast(
+              `Could not load store categories. ${getApiErrorMessage(error)}`,
+              'error',
+            );
           }
         }
 
@@ -260,6 +278,13 @@ const HomeScreen = ({ navigation }: any) => {
           const previews = await Promise.allSettled(
             ordersRes.value.data.slice(0, 3).map((order) => ordersApi.getReorderPreview(order.id)),
           );
+          const failedPreview = previews.find((result) => result.status === 'rejected');
+          if (failedPreview?.status === 'rejected') {
+            showToast(
+              `Some reorder suggestions could not be loaded. ${getApiErrorMessage(failedPreview.reason)}`,
+              'error',
+            );
+          }
           if (!active) {
             return;
           }
@@ -297,6 +322,13 @@ const HomeScreen = ({ navigation }: any) => {
             setOrderAgainProducts(orderAgainList);
           }
         }
+      } catch (error) {
+        if (active) {
+          showToast(
+            `Could not finish loading the home screen. ${getApiErrorMessage(error)}`,
+            'error',
+          );
+        }
       } finally {
         if (active) {
           setIsLoading(false);
@@ -310,7 +342,7 @@ const HomeScreen = ({ navigation }: any) => {
       active = false;
       if (typeof unsub === 'function') unsub();
     };
-  }, [isCustomer, navigation]);
+  }, [isCustomer, navigation, showToast]);
 
   useEffect(() => {
     if (isLoading) return;
@@ -386,10 +418,17 @@ const HomeScreen = ({ navigation }: any) => {
   );
 
   const handleSelectAddress = (addr: typeof SAVED_ADDRESSES[0]) => {
+    const previousAddress = selectedAddress;
     setSelectedAddress(addr);
     setShowAddressDropdown(false);
     if (isAuthenticated && addr.id) {
-      addressApi.updateAddress(addr.id, { isDefault: true }).catch(() => {});
+      addressApi.updateAddress(addr.id, { isDefault: true }).catch((error) => {
+        setSelectedAddress(previousAddress);
+        showToast(
+          `Could not save your selected address. ${getApiErrorMessage(error)}`,
+          'error',
+        );
+      });
     }
   };
 

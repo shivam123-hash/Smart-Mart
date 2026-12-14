@@ -79,4 +79,23 @@ describe('profileApi', () => {
       { fields: ['name', 'email', 'phoneToken', 'currentPassword'] },
     );
   });
+
+  it('sends null when clearing an optional email address', async () => {
+    const fetchMock = jest.fn().mockResolvedValue(
+      mockJsonResponse(200, {
+        id: 'u1',
+        name: 'Aman Sharma',
+        phone: '9876543210',
+        role: 'customer',
+      }),
+    );
+    globalThis.fetch = fetchMock;
+
+    await profileApi.updateProfile({ email: '  ', currentPassword: 'Password123' });
+
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({
+      method: 'PATCH',
+      body: JSON.stringify({ email: null, currentPassword: 'Password123' }),
+    });
+  });
 });

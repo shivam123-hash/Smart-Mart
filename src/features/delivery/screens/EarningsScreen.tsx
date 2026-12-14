@@ -6,6 +6,8 @@ import Icon from '@react-native-vector-icons/feather';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../../auth/context/AuthContext';
 import { formatPaiseToRupees } from '../../home/services/homeApi';
+import { getApiErrorMessage } from '../../../shared/api/apiClient';
+import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
 import { deliveryApi, EarningsSummary, WalletSummary } from '../services/deliveryApi';
 
 const WEEKLY_EARNINGS: { day: string; amount: number; label: string }[] = [];
@@ -40,6 +42,7 @@ function getDateRange(days: number): { from: string; to: string } {
 
 const EarningsScreen = ({ navigation }: { navigation: any }) => {
   const { isAuthenticated, user } = useAuth();
+  const { showToast } = useFeedback();
   const isDelivery = isAuthenticated && user?.role === 'delivery';
   const [selectedPeriod, setSelectedPeriod] = useState<PeriodId>('7d');
   const [showPeriodMenu, setShowPeriodMenu] = useState(false);
@@ -59,11 +62,21 @@ const EarningsScreen = ({ navigation }: { navigation: any }) => {
       if (!active) return;
       if (earningsRes.status === 'fulfilled') setEarnings(earningsRes.value);
       if (walletRes.status === 'fulfilled') setWallet(walletRes.value);
+      const failures = [earningsRes, walletRes].filter(
+        (result) => result.status === 'rejected',
+      );
+      if (failures.length > 0) {
+        const error = failures[0].status === 'rejected' ? failures[0].reason : undefined;
+        showToast(
+          getApiErrorMessage(error, 'Some earnings information could not be loaded.'),
+          'error',
+        );
+      }
     });
     return () => {
       active = false;
     };
-  }, [activePeriod.days, isDelivery]);
+  }, [activePeriod.days, isDelivery, showToast]);
 
   const slicedDays = earnings?.byDay?.length
     ? earnings.byDay.slice(-activePeriod.days)

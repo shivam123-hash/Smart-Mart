@@ -28,7 +28,7 @@ const TIMELINE: TimelineStep[] = [
 const STAGE_ORDER: { title: string; statuses: string[]; icon: string }[] = [
   { title: 'Order Placed', statuses: ['placed', 'pending'], icon: 'check-circle' },
   { title: 'Order Confirmed', statuses: ['accepted', 'confirmed'], icon: 'check-circle' },
-  { title: 'Preparing', statuses: ['packing', 'preparing', 'ready_for_pickup'], icon: 'package' },
+  { title: 'Preparing', statuses: ['processing', 'packing', 'preparing', 'ready_for_pickup'], icon: 'package' },
   { title: 'Out for Delivery', statuses: ['assigned', 'picked_up', 'out_for_delivery'], icon: 'truck' },
   { title: 'Delivered', statuses: ['delivered'], icon: 'home' },
 ];
@@ -116,7 +116,15 @@ const TrackOrderScreen = ({ route, navigation }: any) => {
       : rawTrackStatus === 'cancelled' || rawTrackStatus === 'rejected'
         ? 'Order closed'
         : trackData?.eta?.text ||
-          (trackData?.eta?.minutes ? `Arriving in ${trackData.eta.minutes} mins` : 'Tracking live');
+          (trackData?.eta?.minutes
+            ? `Arriving in ${trackData.eta.minutes} mins`
+            : ['placed', 'pending'].includes(rawTrackStatus)
+              ? 'Waiting for store confirmation'
+              : ['confirmed', 'accepted', 'preparing', 'packing', 'ready_for_pickup'].includes(rawTrackStatus)
+                ? 'Your order is being prepared'
+                : ['assigned', 'picked_up', 'out_for_delivery'].includes(rawTrackStatus)
+                  ? 'Delivery is in progress'
+                  : 'Tracking information unavailable');
 
   // Animations
   const headerAnim = useRef(new Animated.Value(0)).current;

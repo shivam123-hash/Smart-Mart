@@ -53,11 +53,11 @@ const CustomButton = ({
         } else {
             cartAnim.setValue(0);
         }
-    }, [isLoading, buttonWidth]);
+    }, [buttonWidth, cartAnim, isLoading]);
 
     // Default base style for the button
     const defaultButtonStyle: ViewStyle = {
-        width: '100%',
+        width,
         height: height,
         backgroundColor: primaryColor,
         borderRadius: 14,

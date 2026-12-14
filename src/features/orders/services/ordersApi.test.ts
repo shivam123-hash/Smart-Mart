@@ -1,5 +1,11 @@
 import { setAccessToken, setApiBaseUrl, setWebBaseUrl } from '../../../shared/api/apiClient';
-import { mapOrderSummaryToCard, ordersApi, resolveOrderItemImage } from './ordersApi';
+import {
+  formatOrderStatusLabel,
+  getOrderStatusGroup,
+  mapOrderSummaryToCard,
+  ordersApi,
+  resolveOrderItemImage,
+} from './ordersApi';
 
 function mockJsonResponse(status: number, body?: unknown) {
   return {
@@ -53,6 +59,10 @@ describe('ordersApi', () => {
     expect(resolveOrderItemImage('/products/apple.jpg')).toBe(
       'http://49.13.70.253:9989/products/apple.jpg',
     );
+    expect(getOrderStatusGroup('ready_for_pickup')).toBe('ongoing');
+    expect(getOrderStatusGroup('processing')).toBe('ongoing');
+    expect(formatOrderStatusLabel('rejected').label).toBe('Rejected');
+    expect(formatOrderStatusLabel('unexpected_state').label).toBe('Status unavailable');
   });
 
   it('lists orders, fetches detail, tracks, previews reorder, rates, and cancels', async () => {
@@ -81,13 +91,26 @@ describe('ordersApi', () => {
         mockJsonResponse(200, { orderId: 'o1', orderNo: 'TK-1001', store: null, lines: [], addableCount: 0 }),
       )
       .mockResolvedValueOnce(mockJsonResponse(201, { storeRating: 5 }))
-      .mockResolvedValueOnce(mockJsonResponse(200, { id: 'o1', status: 'cancelled' }));
+      .mockResolvedValueOnce(mockJsonResponse(200, {
+        orderId: 'o1',
+        status: 'cancelled',
+        payment: { method: 'cod', status: 'pending' },
+        statusHistory: [],
+        cancellation: { by: 'customer', reason: 'Ordered by mistake', at: '2026-12-09T08:30:00.000Z' },
+      }));
 
     globalThis.fetch = fetchMock;
 
-    const list = await ordersApi.listOrders({ limit: 20 });
+    const list = await ordersApi.listOrders({
+      page: 1,
+      limit: 20,
+      status: ['delivered', 'cancelled'],
+    });
     expect(list.data[0].orderNo).toBe('TK-1001');
     expect(list.meta.pages).toBe(1);
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'http://49.13.70.253:9988/api/v1/orders?page=1&limit=20&status=delivered%2Ccancelled',
+    );
 
     const detail = await ordersApi.getOrderDetail('o1');
     expect(detail.orderNo).toBe('TK-1001');

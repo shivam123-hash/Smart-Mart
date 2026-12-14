@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
-import { View, StyleSheet, ScrollView, StatusBar, Animated, Easing, Modal, TouchableWithoutFeedback, Dimensions, Linking, Text as NativeText, KeyboardAvoidingView, Platform } from 'react-native';
+import { View, StyleSheet, ScrollView, StatusBar, Animated, Easing, Modal, TouchableWithoutFeedback, Dimensions, Text as NativeText, KeyboardAvoidingView, Platform } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -13,14 +13,12 @@ import { useLocalization } from '../../../shared/i18n/LocalizationProvider';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
 import { useBiometricLock } from '../../auth/biometrics/BiometricLockProvider';
 import { useAuth } from '../../auth/context/AuthContext';
+import { getApiErrorMessage } from '../../../shared/api/apiClient';
 import { notificationsApi, type NotificationPreferences } from '../services/notificationsApi';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 
 const APP_VERSION = '1.0.0';
-const PRIVACY_URL = 'https://yourapp.com/privacy';
-const TERMS_URL = 'https://yourapp.com/terms';
-
 /* ------------------------------ TOGGLE ------------------------------ */
 
 const Toggle = ({ value, onChange }: { value: boolean; onChange: (v: boolean) => void }) => {
@@ -33,7 +31,7 @@ const Toggle = ({ value, onChange }: { value: boolean; onChange: (v: boolean) =>
       tension: 80,
       useNativeDriver: true,
     }).start();
-  }, [value]);
+  }, [anim, value]);
 
   return (
     <TouchableOpacity
@@ -107,7 +105,7 @@ const BottomSheet = ({
         }),
       ]).start();
     }
-  }, [visible]);
+  }, [backdrop, slide, visible]);
 
   return (
     <Modal transparent visible={visible} animationType="none" statusBarTranslucent>
@@ -160,7 +158,7 @@ const SettingsScreen = ({ navigation }: any) => {
   // Settings state
   const [pushEnabled, setPushEnabled] = useState(true);
   const [orderUpdates, setOrderUpdates] = useState(true);
-  const [offersEnabled, setOffersEnabled] = useState(false);
+  const [offersEnabled, setOffersEnabled] = useState(true);
   // Sheets
   const [showLanguage, setShowLanguage] = useState(false);
   const [showDelete, setShowDelete] = useState(false);
@@ -191,7 +189,7 @@ const SettingsScreen = ({ navigation }: any) => {
         })
       )
     ).start();
-  }, []);
+  }, [headerAnim, sectionAnims]);
 
   useEffect(() => {
     if (!isAuthenticated) return;
@@ -204,21 +202,34 @@ const SettingsScreen = ({ navigation }: any) => {
         setOrderUpdates(Boolean(prefs.orderUpdates));
         setOffersEnabled(Boolean(prefs.offers));
       })
-      .catch(() => {});
+      .catch((error: unknown) => {
+        if (active) {
+          showToast(getApiErrorMessage(error, 'Could not load notification preferences.'), 'error');
+        }
+      });
     return () => {
       active = false;
     };
-  }, [isAuthenticated]);
+  }, [isAuthenticated, showToast]);
 
   const handleTogglePreference = (
     key: keyof Pick<NotificationPreferences, 'push' | 'orderUpdates' | 'offers'>,
     value: boolean,
   ) => {
-    if (key === 'push') setPushEnabled(value);
-    if (key === 'orderUpdates') setOrderUpdates(value);
-    if (key === 'offers') setOffersEnabled(value);
+    const setter =
+      key === 'push'
+        ? setPushEnabled
+        : key === 'orderUpdates'
+          ? setOrderUpdates
+          : setOffersEnabled;
+    const previous =
+      key === 'push' ? pushEnabled : key === 'orderUpdates' ? orderUpdates : offersEnabled;
+    setter(value);
     if (isAuthenticated) {
-      notificationsApi.updatePreferences({ [key]: value }).catch(() => {});
+      notificationsApi.updatePreferences({ [key]: value }).catch((error: unknown) => {
+        setter(previous);
+        showToast(getApiErrorMessage(error, 'Could not update notification preferences.'), 'error');
+      });
     }
   };
 
@@ -239,8 +250,6 @@ const SettingsScreen = ({ navigation }: any) => {
     SUPPORTED_LANGUAGES.find(
       (supportedLanguage) => supportedLanguage.code === DEFAULT_LANGUAGE,
     )!;
-
-  const openLink = (url: string) => Linking.openURL(url).catch(() => {});
 
   const handleDeleteAccount = async () => {
     if (!deletePassword) {

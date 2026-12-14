@@ -1,9 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { View, StyleSheet, ScrollView, StatusBar, Animated, Dimensions } from 'react-native';
+import { View, StyleSheet, ScrollView, StatusBar, Dimensions } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { getApiErrorMessage } from '../../../shared/api/apiClient';
 import { SharedProductCard } from '../../../shared/components/sharedTransition';
 import { ProductGridSkeleton } from '../../../shared/components/ShimmerSkeleton';
 import { AnimatedCardEntrance } from '../../../shared/components/AnimatedCardEntrance';
@@ -30,7 +31,15 @@ const ProductListScreen = ({ route, navigation }: any) => {
 
   const [products, setProducts] = useState(initialProducts);
   const [isLoading, setIsLoading] = useState(Boolean(aisleKey) && initialProducts.length === 0);
-  const { items: wishlistItems, isLoading: wishlistLoading, toggleFavorite, refreshWishlist } = useWishlist();
+  const [productsError, setProductsError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
+  const {
+    items: wishlistItems,
+    isLoading: wishlistLoading,
+    loadError: wishlistError,
+    toggleFavorite,
+    refreshWishlist,
+  } = useWishlist();
   const { itemCount } = useCart();
 
   useEffect(() => {
@@ -47,6 +56,7 @@ const ProductListScreen = ({ route, navigation }: any) => {
     }
     let active = true;
     setIsLoading(true);
+    setProductsError(null);
     homeApi
       .getMarketProducts(20, aisleKey)
       .then((res) => {
@@ -54,8 +64,12 @@ const ProductListScreen = ({ route, navigation }: any) => {
           setProducts(res.data.map(mapMarketProductToCard));
         }
       })
-      .catch(() => {
-        // Keep initialProducts fallback on error
+      .catch((error) => {
+        if (active) {
+          setProductsError(
+            getApiErrorMessage(error, 'Could not load products. Please try again.'),
+          );
+        }
       })
       .finally(() => {
         if (active) setIsLoading(false);
@@ -63,49 +77,7 @@ const ProductListScreen = ({ route, navigation }: any) => {
     return () => {
       active = false;
     };
-  }, [aisleKey]);
-
-  // Staggered entrance animation
-  const defaultAnim = useRef(new Animated.Value(1)).current;
-  const itemAnims = useRef(
-    products.map(() => new Animated.Value(0))
-  ).current;
-
-  useEffect(() => {
-    // Reset animations when products change
-    itemAnims.forEach((anim: Animated.Value) => anim.setValue(0));
-
-    const animations = itemAnims.map((anim: Animated.Value, index: number) =>
-      Animated.timing(anim, {
-        toValue: 1,
-        duration: 420,
-        delay: index * 60,
-        useNativeDriver: true,
-      })
-    );
-    Animated.stagger(40, animations).start();
-  }, [products.length]);
-
-  const getItemStyle = (index: number) => {
-    const anim = itemAnims[index] || defaultAnim;
-    return {
-      opacity: anim,
-      transform: [
-        {
-          translateY: anim.interpolate({
-            inputRange: [0, 1],
-            outputRange: [28, 0],
-          }),
-        },
-        {
-          scale: anim.interpolate({
-            inputRange: [0, 1],
-            outputRange: [0.92, 1],
-          }),
-        },
-      ],
-    };
-  };
+  }, [aisleKey, retryCount]);
 
   // Remove from favourites
   const handleFavorite = (item: any) => {
@@ -151,6 +123,38 @@ const ProductListScreen = ({ route, navigation }: any) => {
         <ScrollView showsVerticalScrollIndicator={false}>
           <ProductGridSkeleton count={6} />
         </ScrollView>
+      ) : isFavourites && wishlistError && wishlistItems.length === 0 ? (
+        <View style={styles.emptyContainer}>
+          <View style={styles.emptyIconWrapper}>
+            <Icon name="alert-circle" size={40} color="#b91c1c" />
+          </View>
+          <LocalizedText style={styles.emptyTitle}>Could not load favourites</LocalizedText>
+          <LocalizedText style={styles.emptySubtitle}>{wishlistError}</LocalizedText>
+          <TouchableOpacity
+            style={styles.shopNowBtn}
+            activeOpacity={0.85}
+            onPress={refreshWishlist}
+            accessibilityRole="button"
+          >
+            <LocalizedText style={styles.shopNowBtnText}>Try again</LocalizedText>
+          </TouchableOpacity>
+        </View>
+      ) : !isFavourites && aisleKey && productsError && products.length === 0 ? (
+        <View style={styles.emptyContainer}>
+          <View style={styles.emptyIconWrapper}>
+            <Icon name="alert-circle" size={40} color="#b91c1c" />
+          </View>
+          <LocalizedText style={styles.emptyTitle}>Could not load products</LocalizedText>
+          <LocalizedText style={styles.emptySubtitle}>{productsError}</LocalizedText>
+          <TouchableOpacity
+            style={styles.shopNowBtn}
+            activeOpacity={0.85}
+            onPress={() => setRetryCount((count) => count + 1)}
+            accessibilityRole="button"
+          >
+            <LocalizedText style={styles.shopNowBtnText}>Try again</LocalizedText>
+          </TouchableOpacity>
+        </View>
       ) : isEmpty ? (
         // Empty State
         <View style={styles.emptyContainer}>
@@ -187,6 +191,25 @@ const ProductListScreen = ({ route, navigation }: any) => {
             { paddingBottom: insets.bottom + (isFavourites ? 96 : 24) },
           ]}
         >
+          {isFavourites && wishlistError && (
+            <View style={styles.loadErrorBanner} accessibilityLiveRegion="polite">
+              <LocalizedText style={styles.loadErrorText}>{wishlistError}</LocalizedText>
+              <TouchableOpacity onPress={refreshWishlist} accessibilityRole="button">
+                <LocalizedText style={styles.retryText}>Retry</LocalizedText>
+              </TouchableOpacity>
+            </View>
+          )}
+          {!isFavourites && productsError && products.length > 0 && (
+            <View style={styles.loadErrorBanner} accessibilityLiveRegion="polite">
+              <LocalizedText style={styles.loadErrorText}>{productsError}</LocalizedText>
+              <TouchableOpacity
+                onPress={() => setRetryCount((count) => count + 1)}
+                accessibilityRole="button"
+              >
+                <LocalizedText style={styles.retryText}>Retry</LocalizedText>
+              </TouchableOpacity>
+            </View>
+          )}
           <View style={styles.grid}>
             {displayedProducts.map((item: any, index: number) => (
               <AnimatedCardEntrance key={item.id} index={index} style={styles.cardWrapper}>
@@ -277,6 +300,28 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     justifyContent: 'space-between',
+  },
+  loadErrorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 12,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: '#fef2f2',
+  },
+  loadErrorText: {
+    flex: 1,
+    color: '#991b1b',
+    fontSize: 12,
+    lineHeight: 18,
+    fontFamily: 'Poppins-Medium',
+  },
+  retryText: {
+    color: '#1A632C',
+    fontSize: 12,
+    fontFamily: 'Poppins-Bold',
   },
   cardWrapper: {
     width: CARD_WIDTH,

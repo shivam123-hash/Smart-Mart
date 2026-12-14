@@ -6,7 +6,10 @@ import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacit
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { supportApi } from '../services/supportApi';
+import { getFallbackFaqs } from '../services/supportApi';
 import type { Faq, FaqCategory } from '../services/supportApi';
+import { useAuth } from '../../auth/context/AuthContext';
+import { ApiError, getApiErrorMessage } from '../../../shared/api/apiClient';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);
@@ -58,7 +61,7 @@ const FaqItem = ({
         useNativeDriver: true,
       }),
     ]).start();
-  }, [isOpen]);
+  }, [fade, isOpen, rotate]);
 
   return (
     <View style={!isLast && styles.faqDivider}>
@@ -99,13 +102,16 @@ const FaqItem = ({
 
 const HelpScreen = ({ navigation }: any) => {
   const insets = useSafeAreaInsets();
+  const { user } = useAuth();
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<CategoryId>('all');
   const [openId, setOpenId] = useState<string | null>(null);
   const [faqs, setFaqs] = useState<Faq[]>([]);
   const [faqLoading, setFaqLoading] = useState(true);
+  const [faqErrorMessage, setFaqErrorMessage] = useState<string | null>(null);
   const [supportPhone, setSupportPhone] = useState<string | null>(null);
   const [supportEmail, setSupportEmail] = useState<string | null>(null);
+  const faqAudience = user?.role === 'delivery' ? 'delivery' : 'customer';
 
   // Animations
   const headerAnim = useRef(new Animated.Value(0)).current;
@@ -118,15 +124,22 @@ const HelpScreen = ({ navigation }: any) => {
     let active = true;
 
     supportApi
-      .getFaqs()
+      .getFaqs(faqAudience)
       .then((items) => {
-        if (active) setFaqs(items);
+        if (active) {
+          setFaqs(items);
+          setFaqErrorMessage(null);
+        }
       })
       .catch((error: unknown) => {
         if (active) {
-          Alert.alert(
-            'Help content unavailable',
-            error instanceof Error ? error.message : 'Please try again later.',
+          setFaqs(getFallbackFaqs(faqAudience));
+          const reason =
+            error instanceof ApiError && error.status === 404
+              ? 'The online FAQ service could not be found (HTTP 404).'
+              : getApiErrorMessage(error, 'Please try again later.');
+          setFaqErrorMessage(
+            `Could not load online FAQs. ${reason} Showing saved help articles instead.`,
           );
         }
       })
@@ -153,7 +166,7 @@ const HelpScreen = ({ navigation }: any) => {
     return () => {
       active = false;
     };
-  }, []);
+  }, [faqAudience]);
 
   useEffect(() => {
     Animated.stagger(70, [
@@ -194,7 +207,7 @@ const HelpScreen = ({ navigation }: any) => {
       delay: 620,
       useNativeDriver: true,
     }).start();
-  }, []);
+  }, [contactAnims, faqAnim, headerAnim, orderHelpAnim, searchAnim]);
 
   const filteredFaqs = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -397,6 +410,13 @@ const HelpScreen = ({ navigation }: any) => {
           }}
         >
           <LocalizedText style={styles.sectionTitle}>Frequently Asked Questions</LocalizedText>
+          {faqErrorMessage && (
+            <View style={styles.faqFallbackNotice} accessibilityLiveRegion="polite">
+              <LocalizedText style={styles.faqFallbackText}>
+                {faqErrorMessage}
+              </LocalizedText>
+            </View>
+          )}
 
           <ScrollView
             horizontal
@@ -633,6 +653,19 @@ const styles = StyleSheet.create({
   },
 
   // FAQ
+  faqFallbackNotice: {
+    backgroundColor: '#FFF7E6',
+    borderRadius: 12,
+    marginBottom: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  faqFallbackText: {
+    color: '#8A5A00',
+    fontSize: 12,
+    fontFamily: 'Poppins-Medium',
+    lineHeight: 18,
+  },
   faqCard: {
     backgroundColor: '#ffffff',
     borderRadius: 20,

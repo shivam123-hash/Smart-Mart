@@ -4,11 +4,17 @@ import { Animated, Easing, Image, Platform, ScrollView, StatusBar, StyleSheet, V
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { getApiErrorMessage } from '../../../shared/api/apiClient';
 import { SharedProductCard } from '../../../shared/components/sharedTransition';
 import { ProductGridSkeleton } from '../../../shared/components/ShimmerSkeleton';
 import { useCart } from '../../cart/context/CartContext';
 import { formatPaiseToRupees, homeApi } from '../../home/services/homeApi';
-import { resolveProductImages } from '../services/productDetailApi';
+import {
+  mapReviewRow,
+  productDetailApi,
+  ProductReviewsPageResponse,
+  resolveProductImages,
+} from '../services/productDetailApi';
 
 const ShopDetailsScreen = ({ navigation, route }: any) => {
   const insets = useSafeAreaInsets();
@@ -18,15 +24,56 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
   const address = shop.city
     ? `${shop.city}${shop.distanceKm != null ? ` · ${shop.distanceKm.toFixed(1)} km away` : ''}`
     : shop.address ?? 'Local Store';
-  const averageRating = typeof shop.rating === 'number' ? shop.rating : 0;
   const isOpen = shop.isOpen !== false;
   const [shopProducts, setShopProducts] = useState<any[]>([]);
   const [loadingProducts, setLoadingProducts] = useState(true);
-  const shopReviews: any[] = Array.isArray(shop.reviews) ? shop.reviews : [];
+  const [productsError, setProductsError] = useState<string | null>(null);
+  const [productRetry, setProductRetry] = useState(0);
+  const [shopReviews, setShopReviews] = useState<any[]>([]);
+  const [reviewsError, setReviewsError] = useState<string | null>(null);
+  const [reviewRetry, setReviewRetry] = useState(0);
+  const [reviewSummary, setReviewSummary] =
+    useState<ProductReviewsPageResponse['summary'] | null>(null);
+  const averageRating =
+    reviewSummary?.count && reviewSummary.count > 0
+      ? reviewSummary.average
+      : typeof shop.rating === 'number'
+        ? shop.rating
+        : 0;
+  const reviewCount = reviewSummary?.count ?? shop.reviewCount ?? shopReviews.length;
+
+  useEffect(() => {
+    let active = true;
+    setShopReviews([]);
+    setReviewSummary(null);
+    setReviewsError(null);
+    if (!shop.id) return () => {
+      active = false;
+    };
+
+    productDetailApi
+      .getStoreReviews(shop.id, 10)
+      .then((page) => {
+        if (!active) return;
+        setShopReviews(page.data.map(mapReviewRow));
+        setReviewSummary(page.summary);
+      })
+      .catch((error) => {
+        console.warn('[ShopDetails] GET /stores/:id/reviews failed ->', error);
+        if (active) {
+          setReviewsError(getApiErrorMessage(error, 'Could not load store reviews.'));
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [shop.id, reviewRetry]);
 
   useEffect(() => {
     let active = true;
     setLoadingProducts(true);
+    setProductsError(null);
     homeApi
       .getMarketProducts(50)
       .then((res) => {
@@ -50,14 +97,18 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
         });
         setShopProducts(mapped);
       })
-      .catch(() => {})
+      .catch((error) => {
+        if (active) {
+          setProductsError(getApiErrorMessage(error, 'Could not load store products.'));
+        }
+      })
       .finally(() => {
         if (active) setLoadingProducts(false);
       });
     return () => {
       active = false;
     };
-  }, [shop.id]);
+  }, [shop.id, productRetry]);
 
   const entranceAnims = useRef(
     Array.from({ length: 12 }, () => new Animated.Value(0)),
@@ -116,7 +167,9 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
         id: shop.id ?? '',
         name: shopName,
         reviews: shopReviews,
+        summary: reviewSummary,
       },
+      reviewType: 'store',
     });
   };
 
@@ -165,7 +218,7 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
           <View style={styles.ratingRow}>
             <Icon name="star" size={17} color="#1A632C" />
             <LocalizedText style={styles.ratingText}>{averageRating.toFixed(1)}</LocalizedText>
-            <LocalizedText style={styles.ratingCaption}>· {shopReviews.length} reviews</LocalizedText>
+            <LocalizedText style={styles.ratingCaption}>· {reviewCount} reviews</LocalizedText>
           </View>
           <View style={styles.openBadge}>
             <View style={[styles.openDot, !isOpen && { backgroundColor: '#dc2626' }]} />
@@ -209,7 +262,17 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
               <LocalizedText style={styles.seeAllReviews}>See all</LocalizedText>
             </TouchableOpacity>
           </View>
-          {shopReviews.length === 0 ? (
+          {reviewsError ? (
+            <View style={styles.dataErrorCard} accessibilityLiveRegion="polite">
+              <LocalizedText style={styles.dataErrorText}>{reviewsError}</LocalizedText>
+              <TouchableOpacity
+                onPress={() => setReviewRetry((count) => count + 1)}
+                accessibilityRole="button"
+              >
+                <LocalizedText style={styles.retryText}>Try loading reviews again</LocalizedText>
+              </TouchableOpacity>
+            </View>
+          ) : shopReviews.length === 0 ? (
             <LocalizedText style={styles.reviewText}>No store reviews yet.</LocalizedText>
           ) : (
             shopReviews.slice(0, 3).map((review) => (
@@ -263,7 +326,7 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
               accessibilityRole="button"
             >
               <LocalizedText style={styles.allReviewsButtonText}>
-                See all {shopReviews.length} reviews
+                See all {reviewCount} reviews
               </LocalizedText>
               <Icon name="arrow-right" size={16} color="#258B3E" />
             </TouchableOpacity>
@@ -276,6 +339,19 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
         </Animated.View>
         {loadingProducts && shopProducts.length === 0 ? (
           <ProductGridSkeleton count={4} />
+        ) : productsError && shopProducts.length === 0 ? (
+          <View style={styles.emptyProductsCard} accessibilityLiveRegion="polite">
+            <Icon name="alert-circle" size={24} color="#b91c1c" />
+            <LocalizedText style={styles.emptyProductsTitle}>Could not load products</LocalizedText>
+            <LocalizedText style={styles.emptyProductsSubtitle}>{productsError}</LocalizedText>
+            <TouchableOpacity
+              onPress={() => setProductRetry((count) => count + 1)}
+              style={styles.retryButton}
+              accessibilityRole="button"
+            >
+              <LocalizedText style={styles.retryButtonText}>Try again</LocalizedText>
+            </TouchableOpacity>
+          </View>
         ) : shopProducts.length === 0 ? (
           <View style={styles.emptyProductsCard}>
             <Icon name="package" size={24} color="#258B3E" />
@@ -285,22 +361,29 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
             </LocalizedText>
           </View>
         ) : (
-        <View style={styles.productsGrid}>
-          {shopProducts.map((product, index) => (
-            <Animated.View
-              key={product.id}
-              style={[
-                styles.productCardWrapper,
-                entranceStyle(entranceAnims[index + 5] || entranceAnims[4]),
-              ]}
-            >
-              <SharedProductCard
-                item={product}
-                style={styles.productCard}
-              />
-            </Animated.View>
-          ))}
-        </View>
+          <>
+            {productsError && (
+              <View style={styles.dataErrorCard} accessibilityLiveRegion="polite">
+                <LocalizedText style={styles.dataErrorText}>{productsError}</LocalizedText>
+              </View>
+            )}
+            <View style={styles.productsGrid}>
+              {shopProducts.map((product, index) => (
+                <Animated.View
+                  key={product.id}
+                  style={[
+                    styles.productCardWrapper,
+                    entranceStyle(entranceAnims[index + 5] || entranceAnims[4]),
+                  ]}
+                >
+                  <SharedProductCard
+                    item={product}
+                    style={styles.productCard}
+                  />
+                </Animated.View>
+              ))}
+            </View>
+          </>
         )}
       </ScrollView>
     </View>
@@ -552,6 +635,34 @@ const styles = StyleSheet.create({
     fontFamily: 'Poppins-Regular',
     color: '#4a4a4a',
     lineHeight: 19,
+  },
+  dataErrorCard: {
+    padding: 14,
+    borderRadius: 12,
+    backgroundColor: '#fef2f2',
+  },
+  dataErrorText: {
+    color: '#991b1b',
+    fontSize: 12,
+    lineHeight: 19,
+    fontFamily: 'Poppins-Medium',
+  },
+  retryButton: {
+    marginTop: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: '#258B3E',
+  },
+  retryText: {
+    color: '#1A632C',
+    fontSize: 12,
+    fontFamily: 'Poppins-Bold',
+  },
+  retryButtonText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontFamily: 'Poppins-Bold',
   },
   reviewPhotos: {
     flexDirection: 'row',
