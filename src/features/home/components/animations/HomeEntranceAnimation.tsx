@@ -37,7 +37,7 @@ export const useHomeEntranceAnimation = (
   ).current;
 
   const feedSections = useRef([
-    { opacity: new Animated.Value(0), translateY: new Animated.Value(40) }, // Offers / Banner
+    { opacity: new Animated.Value(0), translateY: new Animated.Value(40) }, // Banner
     { opacity: new Animated.Value(0), translateY: new Animated.Value(40) }, // Best Deals
     { opacity: new Animated.Value(0), translateY: new Animated.Value(40) }, // Near by you
     { opacity: new Animated.Value(0), translateY: new Animated.Value(40) }, // Order Again

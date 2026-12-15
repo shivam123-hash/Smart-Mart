@@ -13,8 +13,8 @@ import {
   FlatList,
   NativeSyntheticEvent,
   NativeScrollEvent,
-  RefreshControl,
   type ListRenderItemInfo,
+  RefreshControl,
 } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
@@ -41,6 +41,20 @@ const BANNER_WIDTH = width - 32;
 const RECENT_ORDERS_FETCH_LIMIT = 10;
 const REORDER_PREVIEW_LIMIT = 3;
 
+// Only categories kept as fallback data
+const CATEGORIES = [
+  { id: '1', name: 'Fresh\nFruits', aisleKey: 'fruits', image: getCategoryImage('fruits') },
+  { id: '2', name: 'Fresh\nVegetables', aisleKey: 'vegetables', image: getCategoryImage('vegetables') },
+  { id: '3', name: 'Dairy &\nEggs', aisleKey: 'dairy', image: getCategoryImage('dairy') },
+  { id: '4', name: 'Bakery', aisleKey: 'bakery', image: getCategoryImage('bakery') },
+  { id: '5', name: 'Beverages', aisleKey: 'beverages', image: getCategoryImage('beverages') },
+  { id: '6', name: 'Snacks &\nNamkeen', aisleKey: 'snacks', image: getCategoryImage('snacks') },
+  { id: '7', name: 'Staples &\nGrains', aisleKey: 'staples', image: getCategoryImage('staples') },
+  { id: '8', name: 'Frozen\nFoods', aisleKey: 'frozen', image: getCategoryImage('frozen') },
+  { id: '9', name: 'Home &\nElectronics', aisleKey: 'electronics', image: getCategoryImage('electronics') },
+];
+
+// Static promotional banners (not product data)
 const OFFERS = [
   {
     id: '1',
@@ -148,9 +162,7 @@ const HomeScreen = ({ navigation }: any) => {
     address: 'Select delivery address',
     isDefault: false,
   });
-  const [categories, setCategories] = useState<
-    { id: string; name: string; aisleKey: string; image: string }[]
-  >([]);
+  const [categories, setCategories] = useState(CATEGORIES);
   const [bestDeals, setBestDeals] = useState<HomeProductCard[]>([]);
   const [nearbyProducts, setNearbyProducts] = useState<HomeProductCard[]>([]);
   const [orderAgainProducts, setOrderAgainProducts] = useState<HomeProductCard[]>([]);
@@ -159,17 +171,18 @@ const HomeScreen = ({ navigation }: any) => {
   const isBannerInteractingRef = useRef(false);
   const bannerListRef = useRef<FlatList>(null);
   const scrollX = useRef(new Animated.Value(0)).current;
+  const lastLoadAt = useRef(0);
 
   const dropdownAnim = useRef(new Animated.Value(0)).current;
   const dropdownScale = useRef(new Animated.Value(0.95)).current;
 
+  // ---------- Data loading ----------
   const loadHomeData = useCallback(
-    async (isPullToRefresh = false) => {
-      if (isPullToRefresh) {
-        setRefreshing(true);
-      } else {
+    async (isRefresh = false) => {
+      if (!isRefresh) {
         setIsLoading(true);
       }
+      lastLoadAt.current = Date.now();
 
       try {
         const [productsRes, storesRes, addressesRes, ordersRes] = await Promise.allSettled([
@@ -194,10 +207,12 @@ const HomeScreen = ({ navigation }: any) => {
 
         if (productsRes.status === 'fulfilled' && productsRes.value.data.length > 0) {
           const rawProducts = productsRes.value.data;
+
           const bestDealsList = [...rawProducts]
             .sort((a, b) => (b.discountPct ?? 0) - (a.discountPct ?? 0))
             .slice(0, 6)
             .map(mapMarketProductToCard);
+
           const nearbyList = [...rawProducts]
             .sort(
               (a, b) =>
@@ -286,8 +301,10 @@ const HomeScreen = ({ navigation }: any) => {
             for (const line of preview.lines || []) {
               if (!line.available || seenProductIds.has(line.productId)) continue;
               seenProductIds.add(line.productId);
+
               const pricePaise = line.product?.price ?? 0;
               const mrpPaise = line.product?.mrp ?? pricePaise;
+
               orderItems.push({
                 id: line.productId,
                 name: line.name,
@@ -324,12 +341,18 @@ const HomeScreen = ({ navigation }: any) => {
     [isCustomer, showToast],
   );
 
-  // Load only once on mount
+  // Load only once on mount (and when isCustomer changes)
   useEffect(() => {
     loadHomeData(false);
   }, [loadHomeData]);
 
-  // Auto-scroll Banners
+  // Pull-to-refresh
+  const onRefresh = useCallback(() => {
+    setRefreshing(true);
+    loadHomeData(true);
+  }, [loadHomeData]);
+
+  // Auto-scroll banners
   useEffect(() => {
     if (isLoading) return;
 
@@ -515,7 +538,7 @@ const HomeScreen = ({ navigation }: any) => {
                   <View style={styles.bannerCodeRow}>
                     <Icon name="tag" size={11} color="#b9ef5b" />
                     <LocalizedText style={styles.bannerCodeText}>
-                      Use code: {item.couponCode}
+                      {`Use code: ${item.couponCode}`}
                     </LocalizedText>
                   </View>
                 </Animated.View>
@@ -559,7 +582,7 @@ const HomeScreen = ({ navigation }: any) => {
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
-            onRefresh={() => loadHomeData(true)}
+            onRefresh={onRefresh}
             tintColor="#258B3E"
             colors={['#258B3E']}
           />
@@ -835,7 +858,7 @@ const HomeScreen = ({ navigation }: any) => {
         <View style={{ height: 20 }} />
       </ScrollView>
 
-      {/* Address Dropdown Modal */}
+      {/* Address Dropdown */}
       <Modal
         transparent
         visible={showAddressDropdown}

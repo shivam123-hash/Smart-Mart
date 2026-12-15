@@ -3,7 +3,6 @@ import { View, StyleSheet, Dimensions, Animated, ScrollView, StatusBar } from 'r
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 const { width } = Dimensions.get('window');
-
 const CARD_WIDTH = (width - 55) / 2;
 
 export const HomeSkeleton: React.FC = () => {
