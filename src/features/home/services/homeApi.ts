@@ -34,8 +34,8 @@ export interface MarketProductRow {
   images: string[];
   unit: string;
   unitValue: number;
-  mrp: number; // integer paise
-  price: number; // integer paise
+  mrp: number;
+  price: number;
   discountPct: number;
   categoryId: string;
   aisleKey: string | null;

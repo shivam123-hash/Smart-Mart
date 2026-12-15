@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import { View, StyleSheet, ScrollView, Image, StatusBar, Animated, Platform, Easing, ActivityIndicator, TextInput, KeyboardAvoidingView } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
@@ -10,23 +10,46 @@ import { getApiErrorMessage } from '../../../shared/api/apiClient';
 import { useAuth } from '../../auth/context/AuthContext';
 import { CustomerAddress, homeApi } from '../../home/services/homeApi';
 import {
-  cartApi,
-  CheckoutQuote,
-  generateIdempotencyKey,
-  PaymentMethod,
-  PlacedOrderResponse,
+    cartApi,
+    CartLineFlag,
+    CheckoutQuote,
+    generateIdempotencyKey,
+    PaymentMethod,
+    PlacedOrderResponse,
 } from '../services/cartApi';
-import { useCart } from '../context/CartContext';
+import { MAX_QTY_PER_ITEM, useCart } from '../context/CartContext';
+import { CartSkeleton, SkeletonBox } from '../components/CartSkeleton';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
 
-const FREE_DELIVERY_THRESHOLD = 299;
+// Replace the `any`-free shapes below with NativeStackScreenProps<YourStackParamList, 'Cart'>
+// once you have your navigator param list handy.
+type CartScreenProps = {
+    navigation: {
+        navigate: (name: string, params?: object) => void;
+        goBack: () => void;
+        addListener?: (event: string, callback: () => void) => () => void;
+    };
+    route?: { name?: string; params?: { initialCoupon?: string } };
+};
 
+const FREE_DELIVERY_THRESHOLD = 299; // Ideally comes from the server.
+const QUOTE_DEBOUNCE_MS = 300;
+
+// Display-only. The server is the source of truth for validity and discount.
 const CART_OFFERS = [
     { code: 'SAVE10', title: 'Get ₹10 off', detail: 'On orders above ₹199' },
     { code: 'FRESH15', title: 'Get 15% off', detail: 'Up to ₹50 off on orders above ₹299' },
 ];
 
-const CartScreen = ({ navigation, route }: any) => {
+const FLAG_LABELS: Record<CartLineFlag, string> = {
+    price_changed: 'Price updated',
+    out_of_stock: 'Out of stock',
+    reduced_qty: 'Limited stock',
+    unavailable: 'No longer available',
+};
+const CRITICAL_FLAGS: CartLineFlag[] = ['out_of_stock', 'unavailable'];
+
+const CartScreen = ({ navigation, route }: CartScreenProps) => {
     const insets = useSafeAreaInsets();
     const isInsideTab = route?.name === 'Cart';
     const tabBarClearance = isInsideTab ? 62 + Math.max(insets.bottom, 12) + 12 : 20 + insets.bottom;
@@ -39,6 +62,9 @@ const CartScreen = ({ navigation, route }: any) => {
         vendorId,
         store,
         serverPricing,
+        parkedCarts,
+        hasIssues,
+        isInitialLoading,
         refreshCart,
     } = useCart();
     const { isAuthenticated, user } = useAuth();
@@ -51,6 +77,7 @@ const CartScreen = ({ navigation, route }: any) => {
     const checkoutArrowNudge = useRef(new Animated.Value(0)).current;
     const freeDeliveryBounce = useRef(new Animated.Value(1)).current;
     const checkoutRequest = useRef<{ fingerprint: string; key: string } | null>(null);
+    const processingRef = useRef(false);
     const [isProcessingPayment, setIsProcessingPayment] = useState(false);
     const [couponInput, setCouponInput] = useState(
         typeof route?.params?.initialCoupon === 'string' ? route.params.initialCoupon : '',
@@ -59,9 +86,12 @@ const CartScreen = ({ navigation, route }: any) => {
     const [couponMessage, setCouponMessage] = useState('');
     const [addresses, setAddresses] = useState<CustomerAddress[]>([]);
     const [selectedAddress, setSelectedAddress] = useState<CustomerAddress | null>(null);
+    const [showAddressPicker, setShowAddressPicker] = useState(false);
     const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('online');
     const [quote, setQuote] = useState<CheckoutQuote | null>(null);
     const [quoteError, setQuoteError] = useState<string | null>(null);
+    const [isQuoting, setIsQuoting] = useState(false);
+    const [addressesLoading, setAddressesLoading] = useState(false);
     const [quoteRetry, setQuoteRetry] = useState(0);
 
     useEffect(() => {
@@ -102,6 +132,25 @@ const CartScreen = ({ navigation, route }: any) => {
     }, [billAnim, bottomBarAnim, checkoutArrowNudge]);
 
     const isCartEmpty = cartItems.length === 0;
+
+    // Debug: if nothing shows, check isCustomer first. Guests never hit the cart API.
+    useEffect(() => {
+        if (__DEV__) {
+            console.log('[CartScreen] state', {
+                isAuthenticated,
+                role: user?.role,
+                isCustomer,
+                vendorId,
+                store,
+                items: cartItems.length,
+                serverPricing,
+                quote,
+                quoteError,
+                selectedAddressId: selectedAddress?.id,
+            });
+        }
+    }, [isAuthenticated, user?.role, isCustomer, vendorId, store, cartItems.length, serverPricing, quote, quoteError, selectedAddress?.id]);
+
     useEffect(() => {
         if (isCartEmpty) {
             emptyAnim.setValue(0);
@@ -114,14 +163,35 @@ const CartScreen = ({ navigation, route }: any) => {
         }
     }, [emptyAnim, isCartEmpty]);
 
+    // A coupon must not silently carry over to an empty cart or a different store.
+    const previousVendorId = useRef<string | null>(null);
+    useEffect(() => {
+        const vendorChanged = previousVendorId.current !== null && previousVendorId.current !== vendorId;
+        previousVendorId.current = vendorId;
+        if (isCartEmpty || vendorChanged) {
+            setAppliedCoupon(null);
+            setCouponMessage('');
+        }
+    }, [isCartEmpty, vendorId]);
+
+    // Changes whenever a product or its quantity changes (not just the line count).
+    const cartSignature = useMemo(
+        () => cartItems.map((item) => `${item.productId}:${item.quantity}`).join('|'),
+        [cartItems],
+    );
+
     const loadAddresses = useCallback(async () => {
         if (!isCustomer) {
             setAddresses([]);
             setSelectedAddress(null);
             return [];
         }
+        setAddressesLoading(true);
         try {
             const list = await homeApi.getAddresses();
+            if (__DEV__) {
+                console.log('[CartScreen] getAddresses response', JSON.stringify(list, null, 2));
+            }
             setAddresses(list);
             if (list.length > 0) {
                 const defaultAddr = list.find((a) => a.isDefault) ?? list[0];
@@ -133,8 +203,13 @@ const CartScreen = ({ navigation, route }: any) => {
             }
             return list;
         } catch (error) {
+            if (__DEV__) {
+                console.log('[CartScreen] getAddresses failed', error);
+            }
             showToast(getApiErrorMessage(error, 'Could not load your saved addresses.'), 'error');
             return null;
+        } finally {
+            setAddressesLoading(false);
         }
     }, [isCustomer, showToast]);
 
@@ -146,45 +221,61 @@ const CartScreen = ({ navigation, route }: any) => {
         return unsubscribe;
     }, [loadAddresses, navigation]);
 
+    // Server-side checkout quote, debounced so rapid +/- taps produce one request.
     useEffect(() => {
         if (!isCustomer || !vendorId || cartItems.length === 0) {
             setQuote(null);
             setQuoteError(null);
+            setIsQuoting(false);
             return;
         }
         let active = true;
-        cartApi
-            .validateCheckout({
-                vendorId,
-                addressId: selectedAddress?.id,
-                couponCode: appliedCoupon ?? undefined,
-                paymentMethod,
-            })
-            .then((res) => {
-                if (!active) return;
-                setQuote(res);
-                setQuoteError(null);
-                if (res.payment?.online?.available === false && paymentMethod === 'online') {
-                    setPaymentMethod('cod');
-                }
-                if (res.couponProblem?.message) {
-                    setCouponMessage(res.couponProblem.message);
-                } else if (res.coupon) {
-                    setCouponMessage(
-                        `${res.coupon.code} applied. You saved ₹${(res.coupon.discount / 100).toFixed(2)}.`,
-                    );
-                }
-            })
-            .catch((error) => {
-                if (active) {
+        setIsQuoting(true);
+        const timer = setTimeout(() => {
+            cartApi
+                .validateCheckout({
+                    vendorId,
+                    addressId: selectedAddress?.id,
+                    couponCode: appliedCoupon ?? undefined,
+                    paymentMethod,
+                })
+                .then((res) => {
+                    if (!active) return;
+                    setQuote(res);
+                    setQuoteError(null);
+                    setIsQuoting(false);
+
+                    if (res.payment?.online?.available === false && paymentMethod === 'online') {
+                        setPaymentMethod('cod');
+                    } else if (res.payment?.cod?.available === false && paymentMethod === 'cod') {
+                        setPaymentMethod('online');
+                    }
+
+                    if (res.couponProblem?.message) {
+                        setCouponMessage(res.couponProblem.message);
+                        setAppliedCoupon(null);
+                    } else if (res.coupon) {
+                        setCouponMessage(
+                            `${res.coupon.code} applied. You saved ₹${(res.coupon.discount / 100).toFixed(2)}.`,
+                        );
+                    } else if (appliedCoupon) {
+                        // Server accepted the request but did not apply the coupon.
+                        setAppliedCoupon(null);
+                        setCouponMessage('');
+                    }
+                })
+                .catch((error) => {
+                    if (!active) return;
                     setQuote(null);
+                    setIsQuoting(false);
                     setQuoteError(getApiErrorMessage(error, 'Could not validate your checkout.'));
-                }
-            });
+                });
+        }, QUOTE_DEBOUNCE_MS);
         return () => {
             active = false;
+            clearTimeout(timer);
         };
-    }, [isCustomer, vendorId, cartItems.length, selectedAddress?.id, appliedCoupon, paymentMethod, quoteRetry]);
+    }, [isCustomer, vendorId, cartSignature, cartItems.length, selectedAddress?.id, appliedCoupon, paymentMethod, quoteRetry]);
 
     const removeItem = (id: string) => {
         removeProduct(id);
@@ -192,6 +283,8 @@ const CartScreen = ({ navigation, route }: any) => {
 
     const clearCartItems = () => {
         clearSharedCart();
+        setAppliedCoupon(null);
+        setCouponMessage('');
     };
 
     const localSubtotal = cartItems.reduce(
@@ -203,14 +296,23 @@ const CartScreen = ({ navigation, route }: any) => {
         : serverPricing
             ? serverPricing.itemsSubtotal / 100
             : localSubtotal;
+    const hasServerPricing = Boolean(quote || serverPricing);
     const deliveryFee = quote
         ? quote.pricing.deliveryFee / 100
         : serverPricing
             ? serverPricing.deliveryFee / 100
             : 0;
-    const isFreeDeliveryUnlocked = subtotal >= FREE_DELIVERY_THRESHOLD || deliveryFee === 0;
+    // Only trust a zero fee when it actually came from the server.
+    const isFreeDeliveryUnlocked = hasServerPricing
+        ? deliveryFee === 0
+        : subtotal >= FREE_DELIVERY_THRESHOLD;
+
+    // Celebrate only when the state flips from locked to unlocked, not on mount.
+    const previousUnlocked = useRef<boolean | null>(null);
     useEffect(() => {
-        if (!isFreeDeliveryUnlocked) return;
+        const wasUnlocked = previousUnlocked.current;
+        previousUnlocked.current = isFreeDeliveryUnlocked;
+        if (wasUnlocked !== false || !isFreeDeliveryUnlocked) return;
         Animated.sequence([
             Animated.spring(freeDeliveryBounce, {
                 toValue: 1.28,
@@ -226,56 +328,51 @@ const CartScreen = ({ navigation, route }: any) => {
             }),
         ]).start();
     }, [freeDeliveryBounce, isFreeDeliveryUnlocked]);
+
     const taxes = quote
         ? (quote.pricing.taxes ?? 0) / 100
         : serverPricing
             ? serverPricing.taxes / 100
             : 0;
-    const freshDiscount = Math.min(
-        15,
-        Math.floor(Math.round(localSubtotal * 100) * 15 / 100) / 100,
-    );
-    const couponDiscount = quote?.coupon
-        ? quote.coupon.discount / 100
-        : appliedCoupon === 'SAVE10' && subtotal >= 30
-            ? 10
-            : appliedCoupon === 'FRESH15' && subtotal >= 40
-                ? freshDiscount
-                : 0;
+    // Coupons are validated by the server only. Guests see no discount.
+    const couponDiscount = quote?.coupon ? quote.coupon.discount / 100 : 0;
     const total = quote
         ? quote.pricing.grandTotal / 100
         : serverPricing
             ? serverPricing.grandTotal / 100
-            : Math.max(0, subtotal + deliveryFee + taxes - couponDiscount);
+            : Math.max(0, subtotal + deliveryFee + taxes);
     const totalItems = itemCount;
+
+    // First price quote still in flight and no server pricing to show yet.
+    const billLoading = isCustomer && isQuoting && !quote && !serverPricing;
+    const storeClosed = Boolean(store && !store.isOpen);
+    const hasBlockingFlags = cartItems.some((item) =>
+        item.flags?.some((flag) => CRITICAL_FLAGS.includes(flag)),
+    );
+    const quoteBlocked = Boolean(quoteError) || Boolean(quote && !quote.checkoutReady);
+    const codAvailable = quote?.payment?.cod?.available !== false;
+    const onlineAvailable = quote?.payment?.online?.available !== false;
+    const selectedMethodUnavailable = paymentMethod === 'online' ? !onlineAvailable : !codAvailable;
+    const checkoutBlocked =
+        isCustomer &&
+        (isQuoting || quoteBlocked || storeClosed || hasBlockingFlags || selectedMethodUnavailable);
 
     const applyCoupon = (code: string) => {
         const normalizedCode = code.trim().toUpperCase();
         if (!normalizedCode) {
             return;
         }
-        if (isCustomer && vendorId) {
-            setAppliedCoupon(normalizedCode);
-            setCouponInput(normalizedCode);
-            setCouponMessage('Checking coupon...');
+        if (!isCustomer) {
+            setCouponMessage('Please sign in to apply a coupon.');
             return;
         }
-        const offer = CART_OFFERS.find((item) => item.code === normalizedCode);
-        if (!offer) {
-            setCouponMessage('That coupon code is not valid.');
-            setAppliedCoupon(null);
-            return;
-        }
-        const minimumSubtotal = normalizedCode === 'SAVE10' ? 30 : 40;
-        if (subtotal < minimumSubtotal) {
-            setCouponMessage(`Add items worth ₹${(minimumSubtotal - subtotal).toFixed(2)} more to use ${normalizedCode}.`);
-            setAppliedCoupon(null);
+        if (!vendorId) {
+            setCouponMessage('Add items to your cart before applying a coupon.');
             return;
         }
         setAppliedCoupon(normalizedCode);
         setCouponInput(normalizedCode);
-        const discount = normalizedCode === 'SAVE10' ? 10 : freshDiscount;
-        setCouponMessage(`${normalizedCode} applied. You saved ₹${discount.toFixed(2)}.`);
+        setCouponMessage('Checking coupon…');
     };
 
     const removeCoupon = () => {
@@ -285,7 +382,7 @@ const CartScreen = ({ navigation, route }: any) => {
     };
 
     const handleCheckout = async () => {
-        if (cartItems.length === 0 || isProcessingPayment) {
+        if (cartItems.length === 0 || processingRef.current) {
             return;
         }
 
@@ -300,39 +397,58 @@ const CartScreen = ({ navigation, route }: any) => {
             return;
         }
 
-        let activeAddress = selectedAddress;
-        if (!activeAddress) {
-            const refreshed = await loadAddresses();
-            if (refreshed && refreshed.length > 0) {
-                activeAddress = refreshed.find((a) => a.isDefault) ?? refreshed[0];
-                setSelectedAddress(activeAddress);
-            } else if (refreshed === null) {
+        if (storeClosed) {
+            showDialog('Store closed', `${store?.storeName ?? 'This store'} is not accepting orders right now.`);
+            return;
+        }
+
+        if (hasBlockingFlags) {
+            showDialog('Cart needs attention', 'Remove unavailable or out-of-stock items to continue.');
+            return;
+        }
+
+        processingRef.current = true;
+        setIsProcessingPayment(true);
+        try {
+            let activeAddress = selectedAddress;
+            if (!activeAddress) {
+                const refreshed = await loadAddresses();
+                if (refreshed && refreshed.length > 0) {
+                    activeAddress = refreshed.find((a) => a.isDefault) ?? refreshed[0];
+                    setSelectedAddress(activeAddress);
+                } else if (refreshed === null) {
+                    showDialog(
+                        'Could not load delivery addresses',
+                        'Check your connection and try again. If you have not added an address yet, add one before checkout.',
+                    );
+                    return;
+                }
+            }
+
+            if (!activeAddress) {
+                showDialog('Delivery address required', 'Please add or select a delivery address.');
+                navigation.navigate('AddressScreen');
+                return;
+            }
+
+            if (quoteError) {
+                showDialog('Checkout could not be validated', quoteError);
+                return;
+            }
+
+            if (isQuoting) {
+                showDialog('Please wait', 'We are still updating your order total.');
+                return;
+            }
+
+            if (quote && !quote.checkoutReady) {
                 showDialog(
-                    'Could not load delivery addresses',
-                    'Check your connection and try again. If you have not added an address yet, add one before checkout.',
+                    'Cannot place order',
+                    quote.issues[0]?.message ?? 'Please review your cart and try again.',
                 );
                 return;
             }
-        }
 
-        if (!activeAddress) {
-            showDialog('Delivery address required', 'Please add or select a delivery address.');
-            navigation.navigate('AddressScreen');
-            return;
-        }
-
-        if (quoteError) {
-            showDialog('Checkout could not be validated', quoteError);
-            return;
-        }
-
-        if (quote && !quote.checkoutReady && quote.issues.length > 0) {
-            showDialog('Cannot place order', quote.issues[0].message);
-            return;
-        }
-
-        setIsProcessingPayment(true);
-        try {
             const fingerprint = JSON.stringify([
                 vendorId,
                 activeAddress.id,
@@ -438,7 +554,6 @@ const CartScreen = ({ navigation, route }: any) => {
             }
 
             await refreshCart();
-            showToast('Order confirmed!', 'success');
             showDialog(
                 'Order confirmed!',
                 `Order #${displayOrderNo} is paid and placed.\nDelivery OTP: ${placed.deliveryOtp}`,
@@ -448,9 +563,12 @@ const CartScreen = ({ navigation, route }: any) => {
             const message = getApiErrorMessage(error, 'Unable to place your order.');
             showDialog('Checkout failed', message);
         } finally {
+            processingRef.current = false;
             setIsProcessingPayment(false);
         }
     };
+
+    const checkoutDisabled = isProcessingPayment || isCartEmpty || checkoutBlocked;
 
     return (
         <View style={[styles.root, { paddingTop: insets.top }]}>
@@ -481,7 +599,9 @@ const CartScreen = ({ navigation, route }: any) => {
                 </View>
             </View>
 
-            {isCartEmpty ? (
+            {isInitialLoading && isCartEmpty ? (
+                <CartSkeleton />
+            ) : isCartEmpty ? (
                 <Animated.View
                     style={[
                         styles.emptyContainer,
@@ -512,6 +632,11 @@ const CartScreen = ({ navigation, route }: any) => {
                     >
                         <LocalizedText style={styles.shopNowBtnText}>Start Shopping</LocalizedText>
                     </TouchableOpacity>
+                    {parkedCarts.length > 0 && (
+                        <LocalizedText style={styles.parkedHint}>
+                            {`You have ${parkedCarts.length} saved basket${parkedCarts.length > 1 ? 's' : ''} from other stores.`}
+                        </LocalizedText>
+                    )}
                 </Animated.View>
             ) : (
                 <KeyboardAvoidingView
@@ -526,8 +651,43 @@ const CartScreen = ({ navigation, route }: any) => {
                             { paddingBottom: 24 + tabBarClearance },
                         ]}
                     >
+                        {/* Store info */}
+                        {store && (
+                            <View style={styles.storeBar}>
+                                <Icon name="shopping-bag" size={15} color="#258B3E" />
+                                <LocalizedText style={styles.storeName} numberOfLines={1}>
+                                    {store.storeName}
+                                </LocalizedText>
+                                {storeClosed && (
+                                    <View style={styles.closedBadge}>
+                                        <LocalizedText style={styles.closedBadgeText}>Closed</LocalizedText>
+                                    </View>
+                                )}
+                            </View>
+                        )}
+                        {storeClosed && (
+                            <View style={[styles.issueBanner, styles.bannerSpacing]}>
+                                <Icon name="alert-circle" size={14} color="#b91c1c" />
+                                <LocalizedText style={styles.issueBannerText}>
+                                    This store is closed right now, so orders can’t be placed.
+                                </LocalizedText>
+                            </View>
+                        )}
+                        {hasIssues && !storeClosed && (
+                            <View style={[styles.issueBanner, styles.bannerSpacing]}>
+                                <Icon name="alert-circle" size={14} color="#b45309" />
+                                <LocalizedText style={styles.issueBannerText}>
+                                    Some items in your cart changed. Please review them below.
+                                </LocalizedText>
+                            </View>
+                        )}
+
                         {/* Cart Items */}
                         {cartItems.map((item) => {
+                            const stockCap =
+                                typeof item.availableQty === 'number' ? item.availableQty : MAX_QTY_PER_ITEM;
+                            const maxQty = Math.min(MAX_QTY_PER_ITEM, stockCap);
+                            const plusDisabled = item.quantity >= maxQty;
                             return (
                                 <View
                                     key={item.key}
@@ -549,7 +709,9 @@ const CartScreen = ({ navigation, route }: any) => {
                                             <LocalizedText style={styles.itemName} numberOfLines={2}>
                                                 {item.name}
                                             </LocalizedText>
-                                            <LocalizedText style={styles.itemSize}>{item.size}</LocalizedText>
+                                            {item.size ? (
+                                                <LocalizedText style={styles.itemSize}>{item.size}</LocalizedText>
+                                            ) : null}
 
                                             <View style={styles.priceRow}>
                                                 <LocalizedText style={styles.itemPrice}>
@@ -561,6 +723,32 @@ const CartScreen = ({ navigation, route }: any) => {
                                                     </LocalizedText>
                                                 )}
                                             </View>
+
+                                            {item.flags && item.flags.length > 0 && (
+                                                <View style={styles.flagRow}>
+                                                    {item.flags.map((flag) => {
+                                                        const critical = CRITICAL_FLAGS.includes(flag);
+                                                        const label =
+                                                            flag === 'reduced_qty' && typeof item.availableQty === 'number'
+                                                                ? `Only ${item.availableQty} left`
+                                                                : flag === 'price_changed' && item.originalPrice !== item.price
+                                                                    ? `Price ${item.price > item.originalPrice ? 'increased' : 'dropped'}`
+                                                                    : FLAG_LABELS[flag];
+                                                        return (
+                                                            <View
+                                                                key={flag}
+                                                                style={[styles.flagBadge, critical && styles.flagBadgeCritical]}
+                                                            >
+                                                                <LocalizedText
+                                                                    style={[styles.flagText, critical && styles.flagTextCritical]}
+                                                                >
+                                                                    {label}
+                                                                </LocalizedText>
+                                                            </View>
+                                                        );
+                                                    })}
+                                                </View>
+                                            )}
                                         </View>
                                     </ProductDetailPressable>
 
@@ -585,8 +773,14 @@ const CartScreen = ({ navigation, route }: any) => {
                                             <LocalizedText style={styles.qtyText}>{item.quantity}</LocalizedText>
 
                                             <TouchableOpacity
-                                                style={[styles.qtyBtn, styles.qtyBtnPlus]}
+                                                style={[
+                                                    styles.qtyBtn,
+                                                    styles.qtyBtnPlus,
+                                                    plusDisabled && styles.qtyBtnDisabled,
+                                                ]}
                                                 onPress={() => updateQuantity(item.key, 1)}
+                                                disabled={plusDisabled}
+                                                accessibilityState={{ disabled: plusDisabled }}
                                                 activeOpacity={0.7}
                                             >
                                                 <Icon name="plus" size={14} color="#ffffff" />
@@ -603,51 +797,79 @@ const CartScreen = ({ navigation, route }: any) => {
                                 <View style={styles.checkoutOptionHeader}>
                                     <Icon name="map-pin" size={16} color="#258B3E" />
                                     <LocalizedText style={styles.checkoutOptionTitle}>Delivery Address</LocalizedText>
+                                    {addresses.length > 1 && (
+                                        <TouchableOpacity onPress={() => setShowAddressPicker((open) => !open)}>
+                                            <LocalizedText style={styles.changeLink}>
+                                                {showAddressPicker ? 'Close' : 'Switch'}
+                                            </LocalizedText>
+                                        </TouchableOpacity>
+                                    )}
                                     <TouchableOpacity onPress={() => navigation.navigate('AddressScreen')}>
                                         <LocalizedText style={styles.changeLink}>
-                                            {selectedAddress ? 'Change' : 'Add'}
+                                            {selectedAddress ? 'Manage' : 'Add'}
                                         </LocalizedText>
                                     </TouchableOpacity>
                                 </View>
                                 {selectedAddress ? (
-                                    <TouchableOpacity
-                                        activeOpacity={0.8}
-                                        onPress={() => {
-                                            if (addresses.length > 1) {
-                                                const idx = addresses.findIndex((a) => a.id === selectedAddress.id);
-                                                setSelectedAddress(addresses[(idx + 1) % addresses.length]);
-                                            }
-                                        }}
-                                    >
-                                        <LocalizedText style={styles.selectedAddressText}>
-                                            {[selectedAddress.label, selectedAddress.line1, selectedAddress.city, selectedAddress.pincode]
-                                                .filter(Boolean)
-                                                .join(' · ')}
-                                        </LocalizedText>
-                                    </TouchableOpacity>
+                                    <LocalizedText style={styles.selectedAddressText}>
+                                        {[selectedAddress.label, selectedAddress.line1, selectedAddress.city, selectedAddress.pincode]
+                                            .filter(Boolean)
+                                            .join(' · ')}
+                                    </LocalizedText>
+                                ) : addressesLoading ? (
+                                    <SkeletonBox width="80%" height={14} />
                                 ) : (
                                     <LocalizedText style={styles.missingAddressText}>
                                         No saved address yet. Tap Add to continue.
                                     </LocalizedText>
                                 )}
 
+                                {showAddressPicker &&
+                                    addresses.map((address) => {
+                                        const selected = address.id === selectedAddress?.id;
+                                        return (
+                                            <TouchableOpacity
+                                                key={address.id}
+                                                style={[styles.addressOption, selected && styles.addressOptionSelected]}
+                                                onPress={() => {
+                                                    setSelectedAddress(address);
+                                                    setShowAddressPicker(false);
+                                                }}
+                                            >
+                                                <Icon
+                                                    name={selected ? 'check-circle' : 'circle'}
+                                                    size={16}
+                                                    color={selected ? '#258B3E' : '#9e9e9e'}
+                                                />
+                                                <LocalizedText style={styles.addressOptionText} numberOfLines={2}>
+                                                    {[address.label, address.line1, address.city, address.pincode]
+                                                        .filter(Boolean)
+                                                        .join(' · ')}
+                                                </LocalizedText>
+                                            </TouchableOpacity>
+                                        );
+                                    })}
+
                                 <View style={styles.optionDivider} />
 
                                 <LocalizedText style={styles.checkoutOptionTitle}>Payment Method</LocalizedText>
                                 <View style={styles.paymentMethodRow}>
                                     {([
-                                        ...(quote?.payment?.online?.available !== false
-                                            ? [{ id: 'online' as PaymentMethod, label: 'Pay Online (Razorpay)' }]
-                                            : []),
-                                        { id: 'cod' as PaymentMethod, label: 'Cash on Delivery' },
-                                    ] as { id: PaymentMethod; label: string }[]).map((method) => {
-                                        const selected = paymentMethod === method.id;
+                                        { id: 'online' as PaymentMethod, label: 'Pay Online (Razorpay)', available: onlineAvailable },
+                                        { id: 'cod' as PaymentMethod, label: 'Cash on Delivery', available: codAvailable },
+                                    ]).map((method) => {
+                                        const selected = paymentMethod === method.id && method.available;
+                                        const disabled = !method.available;
                                         return (
                                             <TouchableOpacity
                                                 key={method.id}
+                                                disabled={disabled}
+                                                accessibilityRole="button"
+                                                accessibilityState={{ disabled, selected }}
                                                 style={[
                                                     styles.paymentMethodPill,
                                                     selected && styles.paymentMethodPillSelected,
+                                                    disabled && styles.paymentMethodPillDisabled,
                                                 ]}
                                                 onPress={() => setPaymentMethod(method.id)}
                                             >
@@ -655,6 +877,7 @@ const CartScreen = ({ navigation, route }: any) => {
                                                     style={[
                                                         styles.paymentMethodText,
                                                         selected && styles.paymentMethodTextSelected,
+                                                        disabled && styles.paymentMethodTextDisabled,
                                                     ]}
                                                 >
                                                     {method.label}
@@ -663,13 +886,30 @@ const CartScreen = ({ navigation, route }: any) => {
                                         );
                                     })}
                                 </View>
+                                {!codAvailable ? (
+                                    <LocalizedText style={styles.paymentReason}>
+                                        Cash on Delivery: {quote?.payment?.cod?.reason ?? 'currently unavailable.'}
+                                    </LocalizedText>
+                                ) : null}
+                                {!onlineAvailable ? (
+                                    <LocalizedText style={styles.paymentReason}>
+                                        Online payment: {quote?.payment?.online?.reason ?? 'currently unavailable.'}
+                                    </LocalizedText>
+                                ) : null}
 
                                 {quote && quote.issues.length > 0 && (
                                     <View style={styles.issueBanner}>
                                         <Icon name="alert-circle" size={14} color="#b45309" />
-                                        <LocalizedText style={styles.issueBannerText}>
-                                            {quote.issues[0].message}
-                                        </LocalizedText>
+                                        <View style={styles.issueList}>
+                                            {quote.issues.map((issue, index) => (
+                                                <LocalizedText
+                                                    key={`${issue.code}-${issue.productId ?? index}`}
+                                                    style={[styles.issueBannerText, styles.issueItemText]}
+                                                >
+                                                    {issue.message}
+                                                </LocalizedText>
+                                            ))}
+                                        </View>
                                     </View>
                                 )}
                                 {quoteError && (
@@ -695,7 +935,7 @@ const CartScreen = ({ navigation, route }: any) => {
                                     <Icon name="truck" size={16} color="#258B3E" />
                                 </Animated.View>
                                 <LocalizedText style={styles.savingsText}>
-                                    {subtotal >= FREE_DELIVERY_THRESHOLD || deliveryFee === 0
+                                    {isFreeDeliveryUnlocked
                                         ? 'Free delivery unlocked on this order!'
                                         : `Add ₹${Math.max(1, Math.ceil(FREE_DELIVERY_THRESHOLD - subtotal))} more for FREE delivery`}
                                 </LocalizedText>
@@ -705,10 +945,12 @@ const CartScreen = ({ navigation, route }: any) => {
                                     style={[
                                         styles.savingsFill,
                                         {
-                                            width: `${Math.min(
-                                                100,
-                                                Math.round((subtotal / FREE_DELIVERY_THRESHOLD) * 100),
-                                            )}%`,
+                                            width: `${isFreeDeliveryUnlocked
+                                                ? 100
+                                                : Math.min(
+                                                    100,
+                                                    Math.round((subtotal / FREE_DELIVERY_THRESHOLD) * 100),
+                                                )}%`,
                                         },
                                     ]}
                                 />
@@ -821,12 +1063,12 @@ const CartScreen = ({ navigation, route }: any) => {
                                 <LocalizedText style={styles.billLabel}>
                                     Item Total ({totalItems} items)
                                 </LocalizedText>
-                                <LocalizedText style={styles.billValue}>₹{subtotal.toFixed(2)}</LocalizedText>
+                                {billLoading ? <SkeletonBox width={60} height={14} /> : <LocalizedText style={styles.billValue}>₹{subtotal.toFixed(2)}</LocalizedText>}
                             </View>
 
                             <View style={styles.billRow}>
                                 <LocalizedText style={styles.billLabel}>Delivery Fee</LocalizedText>
-                                <LocalizedText style={styles.billValue}>₹{deliveryFee.toFixed(2)}</LocalizedText>
+                                {billLoading ? <SkeletonBox width={50} height={14} /> : <LocalizedText style={styles.billValue}>₹{deliveryFee.toFixed(2)}</LocalizedText>}
                             </View>
 
                             {taxes > 0 && (
@@ -858,7 +1100,7 @@ const CartScreen = ({ navigation, route }: any) => {
 
                             <View style={styles.billRow}>
                                 <LocalizedText style={styles.totalLabel}>To Pay</LocalizedText>
-                                <LocalizedText style={styles.totalValue}>₹{total.toFixed(2)}</LocalizedText>
+                                {billLoading ? <SkeletonBox width={70} height={18} /> : <LocalizedText style={styles.totalValue}>₹{total.toFixed(2)}</LocalizedText>}
                             </View>
                         </Animated.View>
 
@@ -881,14 +1123,14 @@ const CartScreen = ({ navigation, route }: any) => {
                         >
                             <View style={styles.totalInfo}>
                                 <LocalizedText style={styles.bottomTotalLabel}>Total</LocalizedText>
-                                <LocalizedText style={styles.bottomTotalValue}>₹{total.toFixed(2)}</LocalizedText>
+                                {billLoading ? <SkeletonBox width={64} height={18} /> : <LocalizedText style={styles.bottomTotalValue}>₹{total.toFixed(2)}</LocalizedText>}
                             </View>
 
                             <TouchableOpacity
-                                style={[styles.checkoutBtn, isProcessingPayment && styles.checkoutBtnDisabled]}
+                                style={[styles.checkoutBtn, (isProcessingPayment || checkoutDisabled) && styles.checkoutBtnDisabled]}
                                 activeOpacity={0.85}
-                                disabled={isProcessingPayment || isCartEmpty}
-                                accessibilityState={{ disabled: isProcessingPayment || isCartEmpty }}
+                                disabled={checkoutDisabled}
+                                accessibilityState={{ disabled: checkoutDisabled }}
                                 onPress={handleCheckout}
                             >
                                 {isProcessingPayment ? (
@@ -900,7 +1142,9 @@ const CartScreen = ({ navigation, route }: any) => {
                                     </>
                                 ) : (
                                     <>
-                                        <LocalizedText style={styles.checkoutBtnText}>Proceed to Checkout</LocalizedText>
+                                        <LocalizedText style={styles.checkoutBtnText}>
+                                            {isCustomer && isQuoting ? 'Updating total…' : 'Proceed to Checkout'}
+                                        </LocalizedText>
                                         <Animated.View style={{ transform: [{ translateX: checkoutArrowNudge }] }}>
                                             <Icon
                                                 name="arrow-right"
@@ -959,6 +1203,35 @@ const styles = StyleSheet.create({
     scrollContent: {
         paddingHorizontal: 16,
         paddingTop: 16,
+    },
+
+    // Store bar
+    storeBar: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        marginBottom: 12,
+    },
+    storeName: {
+        flex: 1,
+        fontSize: 13,
+        fontFamily: 'Poppins-SemiBold',
+        color: '#1a1a1a',
+    },
+    closedBadge: {
+        backgroundColor: '#fee2e2',
+        borderRadius: 8,
+        paddingHorizontal: 8,
+        paddingVertical: 2,
+    },
+    closedBadgeText: {
+        fontSize: 10,
+        fontFamily: 'Poppins-SemiBold',
+        color: '#b91c1c',
+    },
+    bannerSpacing: {
+        marginTop: 0,
+        marginBottom: 12,
     },
 
     // Cart Item
@@ -1028,6 +1301,29 @@ const styles = StyleSheet.create({
         color: '#9e9e9e',
         textDecorationLine: 'line-through',
     },
+    flagRow: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        gap: 4,
+        marginTop: 6,
+    },
+    flagBadge: {
+        backgroundColor: '#fef3c7',
+        borderRadius: 8,
+        paddingHorizontal: 7,
+        paddingVertical: 2,
+    },
+    flagBadgeCritical: {
+        backgroundColor: '#fee2e2',
+    },
+    flagText: {
+        fontSize: 10,
+        fontFamily: 'Poppins-SemiBold',
+        color: '#92400e',
+    },
+    flagTextCritical: {
+        color: '#b91c1c',
+    },
     rightActions: {
         alignItems: 'flex-end',
         justifyContent: 'space-between',
@@ -1056,6 +1352,9 @@ const styles = StyleSheet.create({
     qtyBtnPlus: {
         backgroundColor: '#258B3E',
         borderColor: '#258B3E',
+    },
+    qtyBtnDisabled: {
+        opacity: 0.35,
     },
     qtyText: {
         fontSize: 14,
@@ -1358,7 +1657,7 @@ const styles = StyleSheet.create({
         color: '#ffffff',
     },
     checkoutBtnDisabled: {
-        opacity: 0.7,
+        opacity: 0.6,
     },
     checkoutLoadingText: {
         marginLeft: 8,
@@ -1405,11 +1704,17 @@ const styles = StyleSheet.create({
         fontFamily: 'Poppins-Bold',
         color: '#ffffff',
     },
+    parkedHint: {
+        marginTop: 18,
+        fontSize: 12,
+        fontFamily: 'Poppins-Medium',
+        color: '#7b857e',
+        textAlign: 'center',
+    },
     checkoutOptionsCard: {
         backgroundColor: '#ffffff',
         borderRadius: 18,
         padding: 16,
-        marginHorizontal: 16,
         marginBottom: 14,
         shadowColor: '#000',
         shadowOffset: { width: 0, height: 2 },
@@ -1444,6 +1749,26 @@ const styles = StyleSheet.create({
         fontFamily: 'Poppins-Regular',
         color: '#b45309',
     },
+    addressOption: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 10,
+        marginTop: 8,
+        padding: 10,
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: '#e5e7eb',
+    },
+    addressOptionSelected: {
+        borderColor: '#258B3E',
+        backgroundColor: '#ebf7ed',
+    },
+    addressOptionText: {
+        flex: 1,
+        fontSize: 12,
+        fontFamily: 'Poppins-Regular',
+        color: '#444444',
+    },
     optionDivider: {
         height: 1,
         backgroundColor: '#f0f0f0',
@@ -1468,6 +1793,15 @@ const styles = StyleSheet.create({
         borderColor: '#258B3E',
         backgroundColor: '#ebf7ed',
     },
+    paymentMethodPillDisabled: {
+        opacity: 0.45,
+        backgroundColor: '#f0f0f0',
+        borderColor: '#e0e0e0',
+    },
+    paymentMethodTextDisabled: {
+        color: '#9e9e9e',
+        textDecorationLine: 'line-through',
+    },
     paymentMethodText: {
         fontSize: 12,
         fontFamily: 'Poppins-Medium',
@@ -1476,6 +1810,12 @@ const styles = StyleSheet.create({
     paymentMethodTextSelected: {
         color: '#1A632C',
         fontFamily: 'Poppins-SemiBold',
+    },
+    paymentReason: {
+        marginTop: 6,
+        fontSize: 11,
+        fontFamily: 'Poppins-Regular',
+        color: '#b45309',
     },
     issueBanner: {
         flexDirection: 'row',
@@ -1486,17 +1826,24 @@ const styles = StyleSheet.create({
         borderRadius: 10,
         backgroundColor: '#fef3c7',
     },
+    issueList: {
+        flex: 1,
+        gap: 2,
+    },
     issueBannerText: {
         flex: 1,
         fontSize: 12,
         fontFamily: 'Poppins-Medium',
         color: '#92400e',
     },
-   quoteRetry: {
-       fontSize: 12,
-       fontFamily: 'Poppins-Bold',
-       color: '#1A632C',
-   },
+    issueItemText: {
+        flex: 0,
+    },
+    quoteRetry: {
+        fontSize: 12,
+        fontFamily: 'Poppins-Bold',
+        color: '#1A632C',
+    },
 });
 
 export default CartScreen;

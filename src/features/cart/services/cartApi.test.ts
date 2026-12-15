@@ -5,7 +5,7 @@ import {
   setApiBaseUrl,
   setWebBaseUrl,
 } from '../../../shared/api/apiClient';
-import { cartApi, resolveCartImage } from './cartApi';
+import { cartApi, generateIdempotencyKey, resolveCartImage } from './cartApi';
 
 function mockJsonResponse(status: number, body?: unknown) {
   return {
@@ -18,6 +18,18 @@ function mockJsonResponse(status: number, body?: unknown) {
     text: async () => JSON.stringify(body),
   } as unknown as Response;
 }
+
+const emptyCart = {
+  id: null,
+  vendorId: null,
+  store: null,
+  status: null,
+  items: [],
+  itemCount: 0,
+  pricing: { itemsSubtotal: 0, deliveryFee: 0, taxes: 0, grandTotal: 0 },
+  hasIssues: false,
+  parkedCarts: [],
+};
 
 describe('cartApi', () => {
   const originalFetch = globalThis.fetch;
@@ -63,18 +75,6 @@ describe('cartApi', () => {
   });
 
   it('performs full cart CRUD and park operations', async () => {
-    const emptyCart = {
-      id: null,
-      vendorId: null,
-      store: null,
-      status: null,
-      items: [],
-      itemCount: 0,
-      pricing: { itemsSubtotal: 0, deliveryFee: 0, taxes: 0, grandTotal: 0 },
-      hasIssues: false,
-      parkedCarts: [],
-    };
-
     const fetchMock = jest
       .fn()
       .mockResolvedValueOnce(mockJsonResponse(200, emptyCart))
@@ -107,6 +107,38 @@ describe('cartApi', () => {
     await cartApi.clearCart();
 
     expect(fetchMock).toHaveBeenCalledTimes(6);
+  });
+
+  it('encodes vendorId and productId in request URLs', async () => {
+    const fetchMock = jest.fn().mockResolvedValue(mockJsonResponse(200, emptyCart));
+    globalThis.fetch = fetchMock;
+
+    await cartApi.getCart('vendor/1 &x');
+    expect(fetchMock.mock.calls[0][0]).toContain('/cart?vendorId=vendor%2F1%20%26x');
+
+    await cartApi.updateItem('prod/1', 2);
+    expect(fetchMock.mock.calls[1][0]).toContain('/cart/items/prod%2F1');
+
+    await cartApi.removeItem('prod/1');
+    expect(fetchMock.mock.calls[2][0]).toContain('/cart/items/prod%2F1');
+  });
+
+  it('defaults addItem quantity to 1', async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValue(mockJsonResponse(200, { cart: emptyCart, parked: null }));
+    globalThis.fetch = fetchMock;
+
+    await cartApi.addItem({ vendorId: 'v1', productId: 'p1' });
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(body).toEqual({ vendorId: 'v1', productId: 'p1', qty: 1 });
+  });
+
+  it('generates unique idempotency keys with the given prefix', () => {
+    const a = generateIdempotencyKey('checkout');
+    const b = generateIdempotencyKey('checkout');
+    expect(a).toMatch(/^checkout-\d+-[a-z0-9]+$/);
+    expect(a).not.toBe(b);
   });
 
   it('validates checkout, places order with Idempotency-Key, and verifies payment', async () => {
@@ -174,5 +206,44 @@ describe('cartApi', () => {
     const cancelled = await cartApi.cancelPayment('o1');
     expect(cancelled.status).toBe('cancelled');
     expect(fetchMock.mock.calls[3][0]).toContain('/payments/o1/cancel');
+  });
+
+  it('generates an Idempotency-Key when placeOrder is called without one', async () => {
+    const fetchMock = jest.fn().mockResolvedValue(
+      mockJsonResponse(201, {
+        order: { id: 'o2', orderNo: 'TK-1002', status: 'placed' },
+        deliveryOtp: '1111',
+        payment: { method: 'cod', status: 'pending', next: 'pay_on_delivery' },
+        gatewayOrder: null,
+      }),
+    );
+    globalThis.fetch = fetchMock;
+
+    await cartApi.placeOrder({ vendorId: 'v1', addressId: 'a1', paymentMethod: 'cod' });
+
+    const headers = fetchMock.mock.calls[0][1].headers;
+    expect(headers['Idempotency-Key']).toMatch(/^checkout-/);
+    // The key must be a header, never part of the JSON body.
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).not.toHaveProperty('idempotencyKey');
+  });
+
+  it('surfaces server error details for placeOrder and validateCheckout', async () => {
+    globalThis.fetch = jest
+      .fn()
+      .mockResolvedValueOnce(mockJsonResponse(409, { detail: 'Only 1 left in stock.' }))
+      .mockResolvedValueOnce(
+        mockJsonResponse(422, { detail: 'Address is outside the delivery radius.' }),
+      );
+
+    await expect(
+      cartApi.placeOrder({ vendorId: 'v1', addressId: 'a1', paymentMethod: 'online' }),
+    ).rejects.toMatchObject({ status: 409, message: 'Only 1 left in stock.' });
+
+    await expect(
+      cartApi.validateCheckout({ vendorId: 'v1', addressId: 'a1' }),
+    ).rejects.toMatchObject({
+      status: 422,
+      message: 'Address is outside the delivery radius.',
+    });
   });
 });

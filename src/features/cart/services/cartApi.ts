@@ -2,6 +2,8 @@ import { apiClient, resolveMediaUrl } from '../../../shared/api/apiClient';
 
 export type PaymentMethod = 'online' | 'cod';
 export type CartLineFlag = 'price_changed' | 'out_of_stock' | 'reduced_qty' | 'unavailable';
+// Adjust this union to match exactly what your backend returns.
+export type PaymentResolutionStatus = 'paid' | 'cancelled' | 'failed' | 'pending';
 
 export interface CartLine {
   productId: string;
@@ -129,36 +131,69 @@ export function resolveCartImage(image: string | null): string {
   return resolveMediaUrl(image) || 'https://cdn-icons-png.flaticon.com/512/3194/3194591.png';
 }
 
+const DEBUG_API = typeof __DEV__ !== 'undefined' && __DEV__;
+
+// Logs the request, the full response (or the error) of every cart/checkout call.
+async function traced<T>(label: string, request: () => Promise<T>, payload?: unknown): Promise<T> {
+  if (DEBUG_API) {
+    console.log(`[cartApi] → ${label}`, payload === undefined ? '' : JSON.stringify(payload));
+  }
+  try {
+    const response = await request();
+    if (DEBUG_API) {
+      console.log(`[cartApi] ← ${label}`, JSON.stringify(response, null, 2));
+    }
+    return response;
+  } catch (error) {
+    if (DEBUG_API) {
+      console.log(`[cartApi] ✗ ${label}`, error);
+    }
+    throw error;
+  }
+}
+
 export const cartApi = {
   getCart(vendorId?: string): Promise<CartView> {
     const query = vendorId ? `?vendorId=${encodeURIComponent(vendorId)}` : '';
-    return apiClient.get<CartView>(`/cart${query}`);
+    return traced('GET /cart', () => apiClient.get<CartView>(`/cart${query}`), { vendorId });
   },
 
   addItem(input: { vendorId: string; productId: string; qty?: number }): Promise<AddItemResult> {
-    return apiClient.post<AddItemResult>('/cart/items', {
+    const body = {
       vendorId: input.vendorId,
       productId: input.productId,
       qty: input.qty ?? 1,
-    });
+    };
+    return traced('POST /cart/items', () => apiClient.post<AddItemResult>('/cart/items', body), body);
   },
 
   updateItem(productId: string, qty: number): Promise<CartView> {
-    return apiClient.patch<CartView>(`/cart/items/${encodeURIComponent(productId)}`, { qty });
+    return traced(
+      'PATCH /cart/items/:id',
+      () => apiClient.patch<CartView>(`/cart/items/${encodeURIComponent(productId)}`, { qty }),
+      { productId, qty },
+    );
   },
 
   removeItem(productId: string): Promise<CartView> {
-    return apiClient.delete<CartView>(`/cart/items/${encodeURIComponent(productId)}`);
+    return traced(
+      'DELETE /cart/items/:id',
+      () => apiClient.delete<CartView>(`/cart/items/${encodeURIComponent(productId)}`),
+      { productId },
+    );
   },
 
   clearCart(): Promise<CartView> {
-    return apiClient.delete<CartView>('/cart');
+    return traced('DELETE /cart', () => apiClient.delete<CartView>('/cart'));
   },
 
   parkCart(vendorId?: string): Promise<{ parked: ParkedCartSummary | null; cart: CartView }> {
-    return apiClient.post<{ parked: ParkedCartSummary | null; cart: CartView }>('/cart/park', {
-      ...(vendorId ? { vendorId } : {}),
-    });
+    const body = { ...(vendorId ? { vendorId } : {}) };
+    return traced(
+      'POST /cart/park',
+      () => apiClient.post<{ parked: ParkedCartSummary | null; cart: CartView }>('/cart/park', body),
+      body,
+    );
   },
 
   validateCheckout(input: {
@@ -167,7 +202,11 @@ export const cartApi = {
     couponCode?: string;
     paymentMethod?: PaymentMethod;
   }): Promise<CheckoutQuote> {
-    return apiClient.post<CheckoutQuote>('/checkout/validate', input);
+    return traced(
+      'POST /checkout/validate',
+      () => apiClient.post<CheckoutQuote>('/checkout/validate', input),
+      input,
+    );
   },
 
   placeOrder(input: {
@@ -178,11 +217,15 @@ export const cartApi = {
     idempotencyKey?: string;
   }): Promise<PlacedOrderResponse> {
     const { idempotencyKey, ...body } = input;
-    return apiClient.post<PlacedOrderResponse>('/checkout', body, {
-      headers: {
-        'Idempotency-Key': idempotencyKey || generateIdempotencyKey('checkout'),
-      },
-    });
+    const key = idempotencyKey || generateIdempotencyKey('checkout');
+    return traced(
+      'POST /checkout',
+      () =>
+        apiClient.post<PlacedOrderResponse>('/checkout', body, {
+          headers: { 'Idempotency-Key': key },
+        }),
+      { ...body, idempotencyKey: key },
+    );
   },
 
   verifyPayment(
@@ -192,17 +235,27 @@ export const cartApi = {
       providerPaymentId: string;
       signature: string;
     },
-  ): Promise<{ status: string }> {
-    return apiClient.post<{ status: string }>(
-      `/payments/${encodeURIComponent(orderId)}/verify`,
-      input,
+  ): Promise<{ status: PaymentResolutionStatus }> {
+    return traced(
+      'POST /payments/:id/verify',
+      () =>
+        apiClient.post<{ status: PaymentResolutionStatus }>(
+          `/payments/${encodeURIComponent(orderId)}/verify`,
+          input,
+        ),
+      { orderId, ...input },
     );
   },
 
-  cancelPayment(orderId: string): Promise<{ status: string }> {
-    return apiClient.post<{ status: string }>(
-      `/payments/${encodeURIComponent(orderId)}/cancel`,
-      {},
+  cancelPayment(orderId: string): Promise<{ status: PaymentResolutionStatus }> {
+    return traced(
+      'POST /payments/:id/cancel',
+      () =>
+        apiClient.post<{ status: PaymentResolutionStatus }>(
+          `/payments/${encodeURIComponent(orderId)}/cancel`,
+          {},
+        ),
+      { orderId },
     );
   },
 };

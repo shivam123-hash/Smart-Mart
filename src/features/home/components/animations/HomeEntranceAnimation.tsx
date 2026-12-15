@@ -24,14 +24,11 @@ export const useHomeEntranceAnimation = (
 ): UseHomeEntranceAnimationResult => {
   const initialHeaderY = -(topInset + 90);
 
-  // Status bar & background color trigger (switches to green once header sweeps down)
   const [isHeaderLanded, setIsHeaderLanded] = useState(false);
 
-  // Step 1: Header slide down & fade in (starts from completely outside the top of the screen)
   const headerSlideY = useRef(new Animated.Value(initialHeaderY)).current;
   const headerOpacity = useRef(new Animated.Value(0)).current;
 
-  // Step 2: Category cards horizontal spring from right
   const categoryAnims = useRef(
     Array.from({ length: categoryCount }, () => ({
       opacity: new Animated.Value(0),
@@ -39,8 +36,8 @@ export const useHomeEntranceAnimation = (
     }))
   ).current;
 
-  // Step 3: Remaining feed sections staggered fade & slide up
   const feedSections = useRef([
+    { opacity: new Animated.Value(0), translateY: new Animated.Value(40) }, // Offers / Banner
     { opacity: new Animated.Value(0), translateY: new Animated.Value(40) }, // Best Deals
     { opacity: new Animated.Value(0), translateY: new Animated.Value(40) }, // Near by you
     { opacity: new Animated.Value(0), translateY: new Animated.Value(40) }, // Order Again
@@ -64,7 +61,7 @@ export const useHomeEntranceAnimation = (
         setIsHeaderLanded(true);
       }, 140);
 
-      // 1. Header Animation (Smooth ease-out glide)
+      // 1. Header Animation
       Animated.parallel([
         Animated.timing(headerSlideY, {
           toValue: 0,
@@ -100,7 +97,7 @@ export const useHomeEntranceAnimation = (
         Animated.stagger(36, categoryAnimations).start();
       }, 110);
 
-      // 3. Staggered Feed Sections (Smooth slide up)
+      // 3. Staggered Feed Sections
       const sectionTimers = feedSections.map((section, idx) => {
         return setTimeout(() => {
           Animated.parallel([

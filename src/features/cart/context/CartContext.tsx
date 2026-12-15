@@ -4,6 +4,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import type { ProductItem } from '../../../shared/components/sharedTransition/SharedProductCard';
@@ -20,6 +21,8 @@ import {
   type ParkedCartSummary,
 } from '../services/cartApi';
 
+export const MAX_QTY_PER_ITEM = 20;
+
 export interface CartItem {
   key: string;
   productId: string;
@@ -29,6 +32,8 @@ export interface CartItem {
   originalPrice: number;
   image: string;
   quantity: number;
+  /** Only set for guest carts, so the item can be merged into the server cart after login. */
+  vendorId?: string;
   availableQty?: number;
   flags?: CartLineFlag[];
 }
@@ -42,6 +47,8 @@ interface CartContextValue {
   parkedCarts: ParkedCartSummary[];
   hasIssues: boolean;
   isSyncing: boolean;
+  /** True until the first cart fetch for a signed-in customer has finished (success or failure). */
+  isInitialLoading: boolean;
   addProduct: (product: ProductItem) => void;
   addProducts: (products: ProductItem[]) => void;
   updateQuantity: (id: string, delta: number) => void;
@@ -73,9 +80,22 @@ function mapCartViewToItems(view: CartView): CartItem[] {
 }
 
 export const CartProvider = ({ children }: React.PropsWithChildren) => {
-  const { showDialog, showToast } = useFeedback();
+  const feedback = useFeedback();
   const { isAuthenticated, user } = useAuth();
   const isCustomer = isAuthenticated && user?.role === 'customer';
+
+  // Keep feedback functions behind refs so that callbacks below stay stable even if
+  // FeedbackProvider returns new function identities on each render.
+  const feedbackRef = useRef(feedback);
+  feedbackRef.current = feedback;
+  const showToast = useCallback(
+    (...args: Parameters<typeof feedback.showToast>) => feedbackRef.current.showToast(...args),
+    [],
+  );
+  const showDialog = useCallback(
+    (...args: Parameters<typeof feedback.showDialog>) => feedbackRef.current.showDialog(...args),
+    [],
+  );
 
   const [items, setItems] = useState<CartItem[]>([]);
   const [vendorId, setVendorId] = useState<string | null>(null);
@@ -84,6 +104,26 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
   const [parkedCarts, setParkedCarts] = useState<ParkedCartSummary[]>([]);
   const [hasIssues, setHasIssues] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [hasLoaded, setHasLoaded] = useState(false);
+
+  const itemsRef = useRef<CartItem[]>(items);
+  itemsRef.current = items;
+
+  // Counter instead of boolean: overlapping requests must not clear the flag early.
+  const syncCount = useRef(0);
+  const beginSync = useCallback(() => {
+    syncCount.current += 1;
+    setIsSyncing(true);
+  }, []);
+  const endSync = useCallback(() => {
+    syncCount.current = Math.max(0, syncCount.current - 1);
+    if (syncCount.current === 0) {
+      setIsSyncing(false);
+    }
+  }, []);
+
+  // Sequence number for mutations: only the newest response may overwrite state.
+  const mutationSeq = useRef(0);
 
   const applyCartView = useCallback((view: CartView) => {
     setItems(mapCartViewToItems(view));
@@ -94,15 +134,28 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
     setHasIssues(Boolean(view.hasIssues));
   }, []);
 
+  const resetServerState = useCallback(() => {
+    setItems([]);
+    setVendorId(null);
+    setStore(null);
+    setServerPricing(null);
+    setParkedCarts([]);
+    setHasIssues(false);
+    setHasLoaded(false);
+  }, []);
+
   const refreshCart = useCallback(
     async (targetVendorId?: string, notifyError = true) => {
       if (!isCustomer) {
         return true;
       }
-      setIsSyncing(true);
+      const seq = ++mutationSeq.current;
+      beginSync();
       try {
         const view = await cartApi.getCart(targetVendorId);
-        applyCartView(view);
+        if (seq === mutationSeq.current) {
+          applyCartView(view);
+        }
         return true;
       } catch (error) {
         if (notifyError) {
@@ -110,24 +163,55 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
         }
         return false;
       } finally {
-        setIsSyncing(false);
+        setHasLoaded(true);
+        endSync();
       }
     },
-    [applyCartView, isCustomer, showToast],
+    [applyCartView, beginSync, endSync, isCustomer, showToast],
   );
 
+  // Login / logout transitions.
+  const wasCustomerRef = useRef(false);
   useEffect(() => {
-    if (isCustomer) {
-      refreshCart();
-    } else {
-      setItems([]);
-      setVendorId(null);
-      setStore(null);
-      setServerPricing(null);
-      setParkedCarts([]);
-      setHasIssues(false);
+    const wasCustomer = wasCustomerRef.current;
+    wasCustomerRef.current = isCustomer;
+
+    if (!isCustomer) {
+      // Keep the guest cart intact; only wipe server-derived state after a logout.
+      if (wasCustomer) {
+        resetServerState();
+      }
+      return;
     }
-  }, [isCustomer, refreshCart]);
+
+    const guestLines = wasCustomer ? [] : itemsRef.current.filter((item) => item.vendorId);
+    (async () => {
+      if (guestLines.length > 0) {
+        beginSync();
+        let failed = 0;
+        for (const line of guestLines) {
+          try {
+            const result = await cartApi.addItem({
+              vendorId: line.vendorId as string,
+              productId: line.productId,
+              qty: line.quantity,
+            });
+            applyCartView(result.cart);
+          } catch {
+            failed += 1;
+          }
+        }
+        endSync();
+        if (failed > 0) {
+          showToast(
+            `${failed} item${failed > 1 ? 's' : ''} from your guest cart could not be added.`,
+            'info',
+          );
+        }
+      }
+      await refreshCart();
+    })();
+  }, [applyCartView, beginSync, endSync, isCustomer, refreshCart, resetServerState, showToast]);
 
   const addProducts = useCallback(
     (products: ProductItem[]) => {
@@ -159,7 +243,7 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
             if (existingIndex !== -1) {
               next[existingIndex] = {
                 ...next[existingIndex],
-                quantity: next[existingIndex].quantity + 1,
+                quantity: Math.min(MAX_QTY_PER_ITEM, next[existingIndex].quantity + 1),
               };
             } else {
               next.push({
@@ -171,6 +255,7 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
                 originalPrice: product.parsedOriginalPrice,
                 image: product.image,
                 quantity: 1,
+                vendorId: (product as ProductItem).store?.id,
               });
             }
           });
@@ -185,63 +270,84 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
 
       // Synced backend cart flow
       (async () => {
-        setIsSyncing(true);
-        try {
-          let lastParked: ParkedCartSummary | null = null;
-          for (const product of validProducts) {
-            let resolvedVendorId: string | undefined = (product as ProductItem).store?.id;
-            if (!resolvedVendorId) {
-              try {
-                const detail = await productDetailApi.getProductById(product.id);
-                resolvedVendorId = detail.store?.id;
-              } catch (error) {
-                showToast(
-                  `Could not load store details for ${product.name}: ${getApiErrorMessage(error)}`,
-                  'error',
-                );
-                continue;
-              }
-            }
+        beginSync();
+        const seq = ++mutationSeq.current;
+        const added: string[] = [];
+        const failed: string[] = [];
+        let lastParked: ParkedCartSummary | null = null;
+        let lastError: unknown = null;
+        let lastCart: CartView | null = null;
 
-            if (!resolvedVendorId) {
-              showDialog(
-                'Unable to add item',
-                `Could not determine the store for ${product.name}.`,
-              );
+        for (const product of validProducts) {
+          let resolvedVendorId: string | undefined = (product as ProductItem).store?.id;
+          if (!resolvedVendorId) {
+            try {
+              const detail = await productDetailApi.getProductById(product.id);
+              resolvedVendorId = detail.store?.id;
+            } catch (error) {
+              lastError = error;
+              failed.push(product.name);
               continue;
             }
+          }
 
+          if (!resolvedVendorId) {
+            failed.push(product.name);
+            continue;
+          }
+
+          try {
             const result = await cartApi.addItem({
               vendorId: resolvedVendorId,
               productId: product.id,
               qty: 1,
             });
-            applyCartView(result.cart);
+            lastCart = result.cart;
+            added.push(product.name);
             if (result.parked) {
               lastParked = result.parked;
             }
+          } catch (error) {
+            lastError = error;
+            failed.push(product.name);
           }
+        }
 
-          if (lastParked) {
+        if (lastCart && seq === mutationSeq.current) {
+          applyCartView(lastCart);
+        }
+        endSync();
+
+        if (failed.length > 0) {
+          const detail = lastError ? ` ${getApiErrorMessage(lastError)}` : '';
+          if (added.length > 0) {
             showToast(
-              `Added to cart. Previous basket from ${lastParked.storeName} was saved.`,
-              'info',
+              `Added ${added.length} item${added.length > 1 ? 's' : ''}, but could not add: ${failed.join(', ')}.${detail}`,
+              'error',
             );
           } else {
             showToast(
-              validProducts.length === 1 ? 'Added to cart.' : 'Items added to cart.',
-              'success',
+              getApiErrorMessage(lastError, `Unable to add ${failed.join(', ')} to your cart.`),
+              'error',
             );
           }
-        } catch (error) {
-          const message = getApiErrorMessage(error, 'Unable to add item to cart right now.');
-          showToast(message, 'error');
-        } finally {
-          setIsSyncing(false);
+          return;
+        }
+
+        if (lastParked) {
+          showToast(
+            `Added to cart. Previous basket from ${lastParked.storeName} was saved.`,
+            'info',
+          );
+        } else {
+          showToast(
+            validProducts.length === 1 ? 'Added to cart.' : 'Items added to cart.',
+            'success',
+          );
         }
       })();
     },
-    [applyCartView, isCustomer, showDialog, showToast],
+    [applyCartView, beginSync, endSync, isCustomer, showDialog, showToast],
   );
 
   const addProduct = useCallback(
@@ -253,23 +359,34 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
 
   const updateQuantity = useCallback(
     (id: string, delta: number) => {
-      const target = items.find((item) => item.key === id || item.productId === id);
+      const snapshot = itemsRef.current;
+      const target = snapshot.find((item) => item.key === id || item.productId === id);
       if (!target) {
         return;
       }
 
-      const nextQty = Math.max(0, Math.min(20, target.quantity + delta));
-      if (target.quantity + delta > 20) {
-        showToast('Maximum 20 units per item.', 'info');
-        return;
+      const requested = target.quantity + delta;
+      if (delta > 0) {
+        const stockCap =
+          typeof target.availableQty === 'number' ? target.availableQty : MAX_QTY_PER_ITEM;
+        if (requested > stockCap) {
+          showToast(
+            stockCap <= 0 ? 'This item is out of stock.' : `Only ${stockCap} available in stock.`,
+            'info',
+          );
+          return;
+        }
+        if (requested > MAX_QTY_PER_ITEM) {
+          showToast(`Maximum ${MAX_QTY_PER_ITEM} units per item.`, 'info');
+          return;
+        }
       }
+      const nextQty = Math.max(0, requested);
 
       // Optimistic local update
       setItems((current) =>
         current
-          .map((item) =>
-            item.key === target.key ? { ...item, quantity: nextQty } : item,
-          )
+          .map((item) => (item.key === target.key ? { ...item, quantity: nextQty } : item))
           .filter((item) => item.quantity > 0),
       );
 
@@ -277,29 +394,35 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
         return;
       }
 
+      const seq = ++mutationSeq.current;
       (async () => {
         try {
           const updated =
             nextQty === 0
               ? await cartApi.removeItem(target.productId)
               : await cartApi.updateItem(target.productId, nextQty);
-          applyCartView(updated);
+          // A newer mutation is in flight; its response will carry the final state.
+          if (seq === mutationSeq.current) {
+            applyCartView(updated);
+          }
         } catch (error) {
+          if (seq !== mutationSeq.current) {
+            return;
+          }
           const refreshed = await refreshCart(undefined, false);
           if (!refreshed) {
-            setItems(items);
+            setItems(snapshot);
           }
-          const message = getApiErrorMessage(error, 'Unable to update item quantity.');
-          showToast(message, 'error');
+          showToast(getApiErrorMessage(error, 'Unable to update item quantity.'), 'error');
         }
       })();
     },
-    [applyCartView, isCustomer, items, refreshCart, showToast],
+    [applyCartView, isCustomer, refreshCart, showToast],
   );
 
   const removeProduct = useCallback(
     (id: string) => {
-      const target = items.find((item) => item.key === id || item.productId === id);
+      const target = itemsRef.current.find((item) => item.key === id || item.productId === id);
       if (!isCustomer || !target) {
         setItems((current) =>
           current.filter((item) => item.key !== id && item.productId !== id),
@@ -307,16 +430,22 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
         return;
       }
 
+      const seq = ++mutationSeq.current;
       (async () => {
         try {
           const updated = await cartApi.removeItem(target.productId);
-          applyCartView(updated);
+          if (seq === mutationSeq.current) {
+            applyCartView(updated);
+          }
         } catch (error) {
-          showToast(getApiErrorMessage(error, 'Unable to remove this item from your cart.'), 'error');
+          showToast(
+            getApiErrorMessage(error, 'Unable to remove this item from your cart.'),
+            'error',
+          );
         }
       })();
     },
-    [applyCartView, isCustomer, items, showToast],
+    [applyCartView, isCustomer, showToast],
   );
 
   const clearCart = useCallback(() => {
@@ -327,17 +456,25 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
       return;
     }
 
+    const seq = ++mutationSeq.current;
     (async () => {
       try {
         const updated = await cartApi.clearCart();
-        applyCartView(updated);
+        if (seq === mutationSeq.current) {
+          applyCartView(updated);
+        }
       } catch (error) {
         showToast(getApiErrorMessage(error, 'Unable to clear your cart.'), 'error');
       }
     })();
   }, [applyCartView, isCustomer, showToast]);
 
-  const itemCount = items.reduce((total, item) => total + item.quantity, 0);
+  const itemCount = useMemo(
+    () => items.reduce((total, item) => total + item.quantity, 0),
+    [items],
+  );
+
+  const isInitialLoading = isCustomer && !hasLoaded;
 
   const value = useMemo(
     () => ({
@@ -349,6 +486,7 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
       parkedCarts,
       hasIssues,
       isSyncing,
+      isInitialLoading,
       addProduct,
       addProducts,
       updateQuantity,
@@ -365,6 +503,7 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
       parkedCarts,
       hasIssues,
       isSyncing,
+      isInitialLoading,
       addProduct,
       addProducts,
       updateQuantity,

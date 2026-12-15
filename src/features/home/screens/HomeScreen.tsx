@@ -13,6 +13,7 @@ import {
   FlatList,
   NativeSyntheticEvent,
   NativeScrollEvent,
+  RefreshControl,
   type ListRenderItemInfo,
 } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
@@ -35,6 +36,10 @@ import { addressApi } from '../../account/services/addressApi';
 
 const { width } = Dimensions.get('window');
 const BANNER_WIDTH = width - 32;
+
+// Orders fetched so that a delivered one can still be found when the newest ones are in progress.
+const RECENT_ORDERS_FETCH_LIMIT = 10;
+const REORDER_PREVIEW_LIMIT = 3;
 
 const OFFERS = [
   {
@@ -84,18 +89,6 @@ const OFFERS = [
   },
 ];
 
-const CATEGORIES = [
-  { id: '1', name: 'Fresh\nFruits', aisleKey: 'fruits', image: getCategoryImage('fruits') },
-  { id: '2', name: 'Fresh\nVegetables', aisleKey: 'vegetables', image: getCategoryImage('vegetables') },
-  { id: '3', name: 'Dairy &\nEggs', aisleKey: 'dairy', image: getCategoryImage('dairy') },
-  { id: '4', name: 'Bakery', aisleKey: 'bakery', image: getCategoryImage('bakery') },
-  { id: '5', name: 'Beverages', aisleKey: 'beverages', image: getCategoryImage('beverages') },
-  { id: '6', name: 'Snacks &\nNamkeen', aisleKey: 'snacks', image: getCategoryImage('snacks') },
-  { id: '7', name: 'Staples &\nGrains', aisleKey: 'staples', image: getCategoryImage('staples') },
-  { id: '8', name: 'Frozen\nFoods', aisleKey: 'frozen', image: getCategoryImage('frozen') },
-  { id: '9', name: 'Home &\nElectronics', aisleKey: 'electronics', image: getCategoryImage('electronics') },
-];
-
 type HomeProductCard = {
   id: string;
   name: string;
@@ -114,13 +107,11 @@ type HomeSavedAddress = {
   isDefault: boolean;
 };
 
-const BEST_DEALS: HomeProductCard[] = [];
+const isDeliveredOrder = (order: { status?: string | null }) =>
+  String(order.status ?? '').toLowerCase() === 'delivered';
 
-const NEARBY: HomeProductCard[] = [];
-
-const ORDER_AGAIN: HomeProductCard[] = [];
-
-const SAVED_ADDRESSES: HomeSavedAddress[] = [];
+const isExpectedReorderRejection = (reason: unknown) =>
+  (reason as { status?: number } | null | undefined)?.status === 409;
 
 const HomeScreen = ({ navigation }: any) => {
   const { isAuthenticated, user } = useAuth();
@@ -128,6 +119,7 @@ const HomeScreen = ({ navigation }: any) => {
   const isCustomer = isAuthenticated && user?.role === 'customer';
   const { itemCount } = useCart();
   const cartBadgeScale = useRef(new Animated.Value(1)).current;
+
   useEffect(() => {
     if (itemCount <= 0) return;
     Animated.sequence([
@@ -145,19 +137,23 @@ const HomeScreen = ({ navigation }: any) => {
       }),
     ]).start();
   }, [cartBadgeScale, itemCount]);
+
   const [isLoading, setIsLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [showAddressDropdown, setShowAddressDropdown] = useState(false);
-  const [addresses, setAddresses] = useState(SAVED_ADDRESSES);
+  const [addresses, setAddresses] = useState<HomeSavedAddress[]>([]);
   const [selectedAddress, setSelectedAddress] = useState<HomeSavedAddress>({
     id: '',
     type: 'Location',
     address: 'Select delivery address',
     isDefault: false,
   });
-  const [categories, setCategories] = useState(CATEGORIES);
-  const [bestDeals, setBestDeals] = useState(BEST_DEALS);
-  const [nearbyProducts, setNearbyProducts] = useState(NEARBY);
-  const [orderAgainProducts, setOrderAgainProducts] = useState(ORDER_AGAIN);
+  const [categories, setCategories] = useState<
+    { id: string; name: string; aisleKey: string; image: string }[]
+  >([]);
+  const [bestDeals, setBestDeals] = useState<HomeProductCard[]>([]);
+  const [nearbyProducts, setNearbyProducts] = useState<HomeProductCard[]>([]);
+  const [orderAgainProducts, setOrderAgainProducts] = useState<HomeProductCard[]>([]);
 
   const activeBannerIndexRef = useRef(0);
   const isBannerInteractingRef = useRef(false);
@@ -167,27 +163,28 @@ const HomeScreen = ({ navigation }: any) => {
   const dropdownAnim = useRef(new Animated.Value(0)).current;
   const dropdownScale = useRef(new Animated.Value(0.95)).current;
 
-  useEffect(() => {
-    let active = true;
+  const loadHomeData = useCallback(
+    async (isPullToRefresh = false) => {
+      if (isPullToRefresh) {
+        setRefreshing(true);
+      } else {
+        setIsLoading(true);
+      }
 
-    const loadHomeData = async () => {
       try {
         const [productsRes, storesRes, addressesRes, ordersRes] = await Promise.allSettled([
           homeApi.getMarketProducts(12),
           homeApi.getStores(5),
           isCustomer ? homeApi.getAddresses() : Promise.resolve(null),
-          isCustomer ? homeApi.getRecentOrders(3) : Promise.resolve(null),
+          isCustomer ? homeApi.getRecentOrders(RECENT_ORDERS_FETCH_LIMIT) : Promise.resolve(null),
         ]);
-
-        if (!active) {
-          return;
-        }
 
         const failures: unknown[] = [];
         if (productsRes.status === 'rejected') failures.push(productsRes.reason);
         if (storesRes.status === 'rejected') failures.push(storesRes.reason);
         if (addressesRes.status === 'rejected') failures.push(addressesRes.reason);
         if (ordersRes.status === 'rejected') failures.push(ordersRes.reason);
+
         if (failures.length > 0) {
           showToast(
             `Some home content could not be loaded. ${getApiErrorMessage(failures[0])}`,
@@ -195,15 +192,7 @@ const HomeScreen = ({ navigation }: any) => {
           );
         }
 
-        if (productsRes.status === 'rejected') {
-          console.warn('[HomeScreen] GET /products failed ->', productsRes.reason);
-        }
-        if (ordersRes.status === 'rejected') {
-          console.warn('[HomeScreen] GET /orders failed ->', ordersRes.reason);
-        }
-
         if (productsRes.status === 'fulfilled' && productsRes.value.data.length > 0) {
-          console.log('[HomeScreen] GET /products ->', productsRes.value.data);
           const rawProducts = productsRes.value.data;
           const bestDealsList = [...rawProducts]
             .sort((a, b) => (b.discountPct ?? 0) - (a.discountPct ?? 0))
@@ -217,8 +206,7 @@ const HomeScreen = ({ navigation }: any) => {
             )
             .slice(0, 6)
             .map(mapMarketProductToCard);
-          console.log('[HomeScreen] Best Deal products ->', bestDealsList);
-          console.log('[HomeScreen] Near by you products ->', nearbyList);
+
           setBestDeals(bestDealsList);
           setNearbyProducts(nearbyList);
         }
@@ -227,9 +215,6 @@ const HomeScreen = ({ navigation }: any) => {
           const topStoreId = storesRes.value.data[0].id;
           try {
             const aisleGroups = await homeApi.getStoreCategories(topStoreId);
-            if (!active) {
-              return;
-            }
             const flattened = aisleGroups.flatMap((group) =>
               group.categories.map((cat) => ({
                 id: cat.id,
@@ -239,7 +224,6 @@ const HomeScreen = ({ navigation }: any) => {
               })),
             );
             if (flattened.length > 0) {
-              console.log('[HomeScreen] Categories ->', flattened);
               setCategories(flattened);
             }
           } catch (error) {
@@ -274,22 +258,28 @@ const HomeScreen = ({ navigation }: any) => {
           ordersRes.value &&
           ordersRes.value.data.length > 0
         ) {
-          console.log('[HomeScreen] GET /orders (Order Again raw) ->', ordersRes.value.data);
+          const deliveredOrders = ordersRes.value.data
+            .filter(isDeliveredOrder)
+            .slice(0, REORDER_PREVIEW_LIMIT);
+
           const previews = await Promise.allSettled(
-            ordersRes.value.data.slice(0, 3).map((order) => ordersApi.getReorderPreview(order.id)),
+            deliveredOrders.map((order) => ordersApi.getReorderPreview(order.id)),
           );
-          const failedPreview = previews.find((result) => result.status === 'rejected');
+
+          const failedPreview = previews.find(
+            (result) =>
+              result.status === 'rejected' && !isExpectedReorderRejection(result.reason),
+          );
           if (failedPreview?.status === 'rejected') {
             showToast(
               `Some reorder suggestions could not be loaded. ${getApiErrorMessage(failedPreview.reason)}`,
               'error',
             );
           }
-          if (!active) {
-            return;
-          }
+
           const seenProductIds = new Set<string>();
-          const orderItems: typeof ORDER_AGAIN = [];
+          const orderItems: HomeProductCard[] = [];
+
           for (const previewResult of previews) {
             if (previewResult.status !== 'fulfilled') continue;
             const preview = previewResult.value;
@@ -313,45 +303,33 @@ const HomeScreen = ({ navigation }: any) => {
                       slug: preview.store.slug,
                     }
                   : undefined,
-              } as (typeof ORDER_AGAIN)[number]);
+              });
             }
           }
+
           if (orderItems.length > 0) {
-            const orderAgainList = orderItems.slice(0, 6);
-            console.log('[HomeScreen] Order Again products ->', orderAgainList);
-            setOrderAgainProducts(orderAgainList);
+            setOrderAgainProducts(orderItems.slice(0, 6));
           }
         }
       } catch (error) {
-        if (active) {
-          showToast(
-            `Could not finish loading the home screen. ${getApiErrorMessage(error)}`,
-            'error',
-          );
-        }
+        showToast(
+          `Could not finish loading the home screen. ${getApiErrorMessage(error)}`,
+          'error',
+        );
       } finally {
-        if (active) {
-          setIsLoading(false);
-        }
+        setIsLoading(false);
+        setRefreshing(false);
       }
-    };
+    },
+    [isCustomer, showToast],
+  );
 
-    loadHomeData();
-    const unsub = navigation?.addListener?.('focus', loadHomeData);
-    return () => {
-      active = false;
-      if (typeof unsub === 'function') unsub();
-    };
-  }, [isCustomer, navigation, showToast]);
-
+  // Load only once on mount
   useEffect(() => {
-    if (isLoading) return;
-    console.log('[HomeScreen] Rendered Best Deal:', bestDeals);
-    console.log('[HomeScreen] Rendered Near by you:', nearbyProducts);
-    console.log('[HomeScreen] Rendered Order Again:', orderAgainProducts);
-  }, [isLoading, bestDeals, nearbyProducts, orderAgainProducts]);
+    loadHomeData(false);
+  }, [loadHomeData]);
 
-  // Auto-scroll Banners cleanly while pausing during user drag
+  // Auto-scroll Banners
   useEffect(() => {
     if (isLoading) return;
 
@@ -410,14 +388,10 @@ const HomeScreen = ({ navigation }: any) => {
 
   const insets = useSafeAreaInsets();
 
-  // Updated to pass 4 sections total so the banner wrapper can hook into the entrance stagger correctly
-  const { headerStyle, getCategoryStyle, getSectionStyle, isHeaderLanded } = useHomeEntranceAnimation(
-    isLoading,
-    9,
-    insets.top
-  );
+  const { headerStyle, getCategoryStyle, getSectionStyle, isHeaderLanded } =
+    useHomeEntranceAnimation(isLoading, 9, insets.top);
 
-  const handleSelectAddress = (addr: typeof SAVED_ADDRESSES[0]) => {
+  const handleSelectAddress = (addr: HomeSavedAddress) => {
     const previousAddress = selectedAddress;
     setSelectedAddress(addr);
     setShowAddressDropdown(false);
@@ -434,16 +408,10 @@ const HomeScreen = ({ navigation }: any) => {
 
   const onBannerScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const slideWidth = event.nativeEvent.layoutMeasurement.width;
-    if (!slideWidth) {
-      return;
-    }
+    if (!slideWidth) return;
     const offset = event.nativeEvent.contentOffset.x;
     const index = Math.round(offset / slideWidth);
-    if (
-      index >= 0 &&
-      index < OFFERS.length &&
-      activeBannerIndexRef.current !== index
-    ) {
+    if (index >= 0 && index < OFFERS.length && activeBannerIndexRef.current !== index) {
       activeBannerIndexRef.current = index;
     }
   }, []);
@@ -456,6 +424,7 @@ const HomeScreen = ({ navigation }: any) => {
       ),
     [onBannerScroll, scrollX],
   );
+
   const onBannerMomentumScrollEnd = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
       isBannerInteractingRef.current = false;
@@ -463,12 +432,15 @@ const HomeScreen = ({ navigation }: any) => {
     },
     [onBannerScroll],
   );
+
   const onBannerScrollBeginDrag = useCallback(() => {
     isBannerInteractingRef.current = true;
   }, []);
+
   const onBannerScrollEndDrag = useCallback(() => {
     isBannerInteractingRef.current = false;
   }, []);
+
   const getBannerItemLayout = useCallback(
     (_data: ArrayLike<(typeof OFFERS)[number]> | null | undefined, index: number) => ({
       length: width,
@@ -477,14 +449,12 @@ const HomeScreen = ({ navigation }: any) => {
     }),
     [],
   );
+
   const getOfferKey = useCallback((item: (typeof OFFERS)[number]) => item.id, []);
+
   const renderOffer = useCallback(
     ({ item, index }: ListRenderItemInfo<(typeof OFFERS)[number]>) => {
-      const inputRange = [
-        (index - 1) * width,
-        index * width,
-        (index + 1) * width,
-      ];
+      const inputRange = [(index - 1) * width, index * width, (index + 1) * width];
       const scale = scrollX.interpolate({
         inputRange,
         outputRange: [0.95, 1, 0.95],
@@ -508,12 +478,7 @@ const HomeScreen = ({ navigation }: any) => {
 
       return (
         <View style={{ width, alignItems: 'center' }}>
-          <Animated.View
-            style={[
-              styles.bannerCard,
-              { opacity, transform: [{ scale }] },
-            ]}
-          >
+          <Animated.View style={[styles.bannerCard, { opacity, transform: [{ scale }] }]}>
             <TouchableOpacity
               activeOpacity={0.92}
               style={{ flex: 1 }}
@@ -550,7 +515,7 @@ const HomeScreen = ({ navigation }: any) => {
                   <View style={styles.bannerCodeRow}>
                     <Icon name="tag" size={11} color="#b9ef5b" />
                     <LocalizedText style={styles.bannerCodeText}>
-                      {`Use code: ${item.couponCode}`}
+                      Use code: {item.couponCode}
                     </LocalizedText>
                   </View>
                 </Animated.View>
@@ -563,7 +528,10 @@ const HomeScreen = ({ navigation }: any) => {
     [navigation, scrollX],
   );
 
-  const renderEmptySection = (iconName: React.ComponentProps<typeof Icon>['name'], message: string) => (
+  const renderEmptySection = (
+    iconName: React.ComponentProps<typeof Icon>['name'],
+    message: string,
+  ) => (
     <View style={styles.emptySectionCard}>
       <Icon name={iconName} size={18} color="#258B3E" style={styles.emptySectionIcon} />
       <LocalizedText style={styles.emptySectionText}>{message}</LocalizedText>
@@ -575,7 +543,12 @@ const HomeScreen = ({ navigation }: any) => {
   }
 
   return (
-    <View style={[styles.rootContainer, { backgroundColor: isHeaderLanded ? '#258B3E' : '#ffffff' }]}>
+    <View
+      style={[
+        styles.rootContainer,
+        { backgroundColor: isHeaderLanded ? '#258B3E' : '#ffffff' },
+      ]}
+    >
       <StatusBar barStyle={isHeaderLanded ? 'light-content' : 'dark-content'} />
       <ScrollView
         contentContainerStyle={[
@@ -583,12 +556,20 @@ const HomeScreen = ({ navigation }: any) => {
           { paddingBottom: 92 + insets.bottom },
         ]}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => loadHomeData(true)}
+            tintColor="#258B3E"
+            colors={['#258B3E']}
+          />
+        }
       >
-
         {/* Curved Green Header */}
-        <Animated.View style={[styles.curvedHeader, { paddingTop: insets.top + 8 }, headerStyle]}>
+        <Animated.View
+          style={[styles.curvedHeader, { paddingTop: insets.top + 8 }, headerStyle]}
+        >
           <View style={styles.headerTop}>
-            {/* Location */}
             <TouchableOpacity
               style={styles.locationContainer}
               activeOpacity={0.85}
@@ -620,7 +601,9 @@ const HomeScreen = ({ navigation }: any) => {
             >
               <View style={styles.cartButton}>
                 <Icon name="shopping-bag" size={20} color="#1a1a1a" />
-                <Animated.View style={[styles.cartBadge, { transform: [{ scale: cartBadgeScale }] }]}>
+                <Animated.View
+                  style={[styles.cartBadge, { transform: [{ scale: cartBadgeScale }] }]}
+                >
                   <LocalizedText style={styles.cartBadgeText}>{String(itemCount)}</LocalizedText>
                 </Animated.View>
               </View>
@@ -640,14 +623,16 @@ const HomeScreen = ({ navigation }: any) => {
             <TouchableOpacity
               style={styles.filterButton}
               activeOpacity={0.85}
-              onPress={() => navigation.navigate('SearchAndFilterScreen', { openFilters: true })}
+              onPress={() =>
+                navigation.navigate('SearchAndFilterScreen', { openFilters: true })
+              }
             >
               <Icon name="sliders" size={18} color="#258B3E" />
             </TouchableOpacity>
           </View>
         </Animated.View>
 
-        {/* ==================== ANIMATED OFFERS SECTION ON SCREEN OPEN ==================== */}
+        {/* Offers / Banner */}
         <AnimatedSectionWrapper animStyle={getSectionStyle(0)}>
           <View style={styles.bannerContainer}>
             <Animated.FlatList
@@ -674,7 +659,6 @@ const HomeScreen = ({ navigation }: any) => {
               renderItem={renderOffer}
             />
 
-            {/* Native-driver Sliding Pagination Indicator */}
             <View style={styles.paginationContainer}>
               <View style={styles.paginationTrack}>
                 {OFFERS.map((_, index) => (
@@ -728,30 +712,34 @@ const HomeScreen = ({ navigation }: any) => {
         {categories.length === 0 ? (
           renderEmptySection('grid', 'No categories found')
         ) : (
-        <View style={styles.categoryGrid}>
-          {categories.slice(0, 8).map((item, index) => (
-            <Animated.View
-              key={item.id}
-              style={[styles.categoryItemWrapper, getCategoryStyle(index)]}
-            >
-              <TouchableOpacity
-                style={styles.categoryItem}
-                activeOpacity={0.8}
-                onPress={() => {
-                  navigation.navigate('ProductListScreen', {
-                    title: item.name.replace('\n', ' '),
-                    aisleKey: item.aisleKey,
-                  });
-                }}
+          <View style={styles.categoryGrid}>
+            {categories.slice(0, 8).map((item, index) => (
+              <Animated.View
+                key={item.id}
+                style={[styles.categoryItemWrapper, getCategoryStyle(index)]}
               >
-                <View style={styles.categoryImageContainer}>
-                  <Image source={{ uri: item.image }} style={styles.categoryImage} resizeMode="contain" />
-                </View>
-                <LocalizedText style={styles.categoryText}>{item.name}</LocalizedText>
-              </TouchableOpacity>
-            </Animated.View>
-          ))}
-        </View>
+                <TouchableOpacity
+                  style={styles.categoryItem}
+                  activeOpacity={0.8}
+                  onPress={() => {
+                    navigation.navigate('ProductListScreen', {
+                      title: item.name.replace('\n', ' '),
+                      aisleKey: item.aisleKey,
+                    });
+                  }}
+                >
+                  <View style={styles.categoryImageContainer}>
+                    <Image
+                      source={{ uri: item.image }}
+                      style={styles.categoryImage}
+                      resizeMode="contain"
+                    />
+                  </View>
+                  <LocalizedText style={styles.categoryText}>{item.name}</LocalizedText>
+                </TouchableOpacity>
+              </Animated.View>
+            ))}
+          </View>
         )}
 
         {/* Best Deal */}
@@ -772,7 +760,11 @@ const HomeScreen = ({ navigation }: any) => {
           {bestDeals.length === 0 ? (
             renderEmptySection('percent', 'No best deal products found')
           ) : (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.horizontalList}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.horizontalList}
+            >
               {bestDeals.map((item) => (
                 <SharedProductCard key={item.id} item={item} />
               ))}
@@ -798,7 +790,11 @@ const HomeScreen = ({ navigation }: any) => {
           {nearbyProducts.length === 0 ? (
             renderEmptySection('map-pin', 'No nearby products found')
           ) : (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.horizontalList}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.horizontalList}
+            >
               {nearbyProducts.map((item) => (
                 <SharedProductCard key={item.id} item={item} />
               ))}
@@ -824,7 +820,11 @@ const HomeScreen = ({ navigation }: any) => {
           {orderAgainProducts.length === 0 ? (
             renderEmptySection('rotate-ccw', 'No products found to order again')
           ) : (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.horizontalList}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.horizontalList}
+            >
               {orderAgainProducts.map((item) => (
                 <SharedProductCard key={item.id} item={item} />
               ))}
@@ -835,7 +835,7 @@ const HomeScreen = ({ navigation }: any) => {
         <View style={{ height: 20 }} />
       </ScrollView>
 
-      {/* ==================== ADDRESS DROPDOWN ==================== */}
+      {/* Address Dropdown Modal */}
       <Modal
         transparent
         visible={showAddressDropdown}
@@ -877,7 +877,12 @@ const HomeScreen = ({ navigation }: any) => {
                       onPress={() => handleSelectAddress(addr)}
                     >
                       <View style={styles.dropdownItemLeft}>
-                        <View style={[styles.dropdownRadio, isSelected && styles.dropdownRadioSelected]}>
+                        <View
+                          style={[
+                            styles.dropdownRadio,
+                            isSelected && styles.dropdownRadioSelected,
+                          ]}
+                        >
                           {isSelected && <View style={styles.dropdownRadioInner} />}
                         </View>
                         <View style={{ flex: 1 }}>
@@ -885,7 +890,9 @@ const HomeScreen = ({ navigation }: any) => {
                             <LocalizedText style={styles.dropdownType}>{addr.type}</LocalizedText>
                             {addr.isDefault && (
                               <View style={styles.dropdownDefaultBadge}>
-                                <LocalizedText style={styles.dropdownDefaultText}>Default</LocalizedText>
+                                <LocalizedText style={styles.dropdownDefaultText}>
+                                  Default
+                                </LocalizedText>
                               </View>
                             )}
                           </View>
@@ -907,7 +914,9 @@ const HomeScreen = ({ navigation }: any) => {
                   }}
                 >
                   <Icon name="plus" size={16} color="#258B3E" style={{ marginRight: 8 }} />
-                  <LocalizedText style={styles.manageAddressesText}>Manage Addresses</LocalizedText>
+                  <LocalizedText style={styles.manageAddressesText}>
+                    Manage Addresses
+                  </LocalizedText>
                 </TouchableOpacity>
               </Animated.View>
             </TouchableWithoutFeedback>
@@ -1060,7 +1069,7 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
 
-  // ===== Banner Styles =====
+  // Banner
   bannerContainer: {
     marginBottom: 16,
   },
@@ -1181,7 +1190,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#258B3E',
   },
 
-  // ===== Sections =====
+  // Sections
   sectionHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -1260,7 +1269,7 @@ const styles = StyleSheet.create({
     paddingBottom: 20,
   },
 
-  // ===== Address Dropdown =====
+  // Address Dropdown
   dropdownOverlay: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.25)',
