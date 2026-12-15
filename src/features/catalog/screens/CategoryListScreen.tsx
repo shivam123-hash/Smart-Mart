@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import { View, StyleSheet, ScrollView, Image, StatusBar, Animated } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
+import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getCategoryImage } from '../../home/services/homeApi';
@@ -83,14 +84,7 @@ const CategoryListScreen = ({ navigation, route }: any) => {
 
       {/* Header */}
       <View style={styles.header}>
-        <TouchableOpacity
-          onPress={() => navigation.goBack()}
-          style={styles.backButton}
-          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-          activeOpacity={0.7}
-        >
-          <Icon name="chevron-left" size={26} color="#1a1a1a" />
-        </TouchableOpacity>
+        <BackButton onPress={() => navigation.goBack()} />
 
         <LocalizedText style={styles.headerTitle}>All Categories</LocalizedText>
 

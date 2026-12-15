@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import { View, StyleSheet, ScrollView, StatusBar, Animated, Easing, Linking, LayoutChangeEvent, NativeSyntheticEvent, NativeScrollEvent } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
+import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -266,13 +267,7 @@ const TermsOfServiceScreen = ({ navigation }: any) => {
           },
         ]}
       >
-        <TouchableOpacity
-          onPress={() => navigation.goBack()}
-          style={styles.backButton}
-          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-        >
-          <Icon name="chevron-left" size={26} color="#1a1a1a" />
-        </TouchableOpacity>
+        <BackButton onPress={() => navigation.goBack()} />
         <LocalizedText style={styles.headerTitle}>Terms of Service</LocalizedText>
         <View style={{ width: 40 }} />
       </Animated.View>

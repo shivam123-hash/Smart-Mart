@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { View, StyleSheet, ScrollView, StatusBar, Dimensions } from 'react-native';
+import { View, StyleSheet, ScrollView, RefreshControl, StatusBar, Dimensions } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
+import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getApiErrorMessage } from '../../../shared/api/apiClient';
@@ -33,6 +34,20 @@ const ProductListScreen = ({ route, navigation }: any) => {
   const [isLoading, setIsLoading] = useState(Boolean(aisleKey) && initialProducts.length === 0);
   const [productsError, setProductsError] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      if (isFavourites) {
+        await refreshWishlist();
+      } else {
+        setRetryCount((c) => c + 1);
+      }
+    } finally {
+      setRefreshing(false);
+    }
+  };
   const {
     items: wishlistItems,
     isLoading: wishlistLoading,
@@ -92,14 +107,7 @@ const ProductListScreen = ({ route, navigation }: any) => {
 
       {/* Header */}
       <View style={styles.header}>
-        <TouchableOpacity
-          onPress={() => navigation.goBack()}
-          style={styles.backButton}
-          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-          activeOpacity={0.7}
-        >
-          <Icon name="chevron-left" size={26} color="#1a1a1a" />
-        </TouchableOpacity>
+        <BackButton onPress={() => navigation.goBack()} />
 
         <LocalizedText style={styles.headerTitle} numberOfLines={1}>
           {title}
@@ -186,6 +194,14 @@ const ProductListScreen = ({ route, navigation }: any) => {
       ) : (
         <ScrollView
           showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={handleRefresh}
+              colors={['#258B3E']}
+              tintColor="#258B3E"
+            />
+          }
           contentContainerStyle={[
             styles.scrollContent,
             { paddingBottom: insets.bottom + (isFavourites ? 96 : 24) },

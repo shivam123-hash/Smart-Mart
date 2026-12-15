@@ -91,7 +91,7 @@ export const FeedbackProvider = ({ children }: React.PropsWithChildren) => {
     }
     setToast({ message, kind });
     toastOpacity.setValue(0);
-    toastTranslateY.setValue(-10);
+    toastTranslateY.setValue(14);
     Animated.parallel([
       Animated.timing(toastOpacity, {
         toValue: 1,
@@ -114,7 +114,7 @@ export const FeedbackProvider = ({ children }: React.PropsWithChildren) => {
           useNativeDriver: true,
         }),
         Animated.timing(toastTranslateY, {
-          toValue: -12,
+          toValue: 14,
           duration: 180,
           useNativeDriver: true,
         }),
@@ -134,11 +134,12 @@ export const FeedbackProvider = ({ children }: React.PropsWithChildren) => {
   }, []);
 
   const value = useMemo(() => ({ showDialog, showToast }), [showDialog, showToast]);
-  const toastColor = toast?.kind === 'error'
-    ? '#d64545'
+  const toastBgColor = toast?.kind === 'error'
+    ? '#D64545'
     : toast?.kind === 'success'
       ? '#258B3E'
-      : '#2f6f49';
+      : '#1A632C';
+  const toastIconColor = '#ffffff';
   const toastIcon = toast?.kind === 'error'
     ? 'alert-circle'
     : toast?.kind === 'success'
@@ -150,22 +151,27 @@ export const FeedbackProvider = ({ children }: React.PropsWithChildren) => {
       <View style={styles.root}>
         {children}
         {toast && (
-          <Animated.View
+          <View
             pointerEvents="none"
-            accessibilityRole="alert"
-            style={[
-              styles.toast,
-              {
-                top: insets.top + 12,
-                opacity: toastOpacity,
-                transform: [{ translateY: toastTranslateY }],
-                borderLeftColor: toastColor,
-              },
-            ]}
+            style={[styles.toastWrapper, { bottom: Math.max(insets.bottom, 12) + 74 }]}
           >
-            <Icon name={toastIcon} size={20} color={toastColor} />
-            <LocalizedText style={styles.toastText}>{toast.message}</LocalizedText>
-          </Animated.View>
+            <Animated.View
+              accessibilityRole="alert"
+              style={[
+                styles.toast,
+                {
+                  backgroundColor: toastBgColor,
+                  opacity: toastOpacity,
+                  transform: [{ translateY: toastTranslateY }],
+                },
+              ]}
+            >
+              <Icon name={toastIcon} size={17} color={toastIconColor} />
+              <LocalizedText style={styles.toastText} numberOfLines={2}>
+                {toast.message}
+              </LocalizedText>
+            </Animated.View>
+          </View>
         )}
       </View>
       <Modal
@@ -233,30 +239,33 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
   },
-  toast: {
+  toastWrapper: {
     position: 'absolute',
     left: 20,
     right: 20,
     zIndex: 10000,
+    alignItems: 'center',
+  },
+  toast: {
     flexDirection: 'row',
     alignItems: 'center',
+    alignSelf: 'center',
+    maxWidth: 340,
     paddingHorizontal: 16,
-    paddingVertical: 14,
-    borderRadius: 16,
-    borderLeftWidth: 4,
-    backgroundColor: '#ffffff',
-    shadowColor: '#1A632C',
-    shadowOffset: { width: 0, height: 5 },
-    shadowOpacity: 0.16,
-    shadowRadius: 14,
+    paddingVertical: 11,
+    borderRadius: 999,
+    shadowColor: '#0B160F',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.22,
+    shadowRadius: 12,
     elevation: 10,
   },
   toastText: {
-    flex: 1,
-    marginLeft: 12,
-    color: '#24352a',
-    fontSize: 13,
-    lineHeight: 19,
+    flexShrink: 1,
+    marginLeft: 9,
+    color: '#ffffff',
+    fontSize: 12.5,
+    lineHeight: 18,
     fontFamily: 'Poppins-Medium',
   },
   dialogRoot: {

@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
-import { Animated, Easing, Image, KeyboardAvoidingView, Modal, Platform, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
+import { Animated, Easing, Image, KeyboardAvoidingView, Modal, Platform, RefreshControl, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
+import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
 import { launchImageLibrary } from 'react-native-image-picker';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -71,6 +72,8 @@ const DeliveryVehicleDocumentsScreen = ({ navigation }: { navigation: any }) => 
     driving_licence: false,
     vehicle: false,
   });
+  const [refreshing, setRefreshing] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   useEffect(() => {
     if (!isDelivery) return;
@@ -88,12 +91,13 @@ const DeliveryVehicleDocumentsScreen = ({ navigation }: { navigation: any }) => 
         } else if (kycRes.status === 'rejected' || profileRes.status === 'rejected') {
           showToast('Some verification details could not be loaded.', 'error');
         }
+        setRefreshing(false);
       },
     );
     return () => {
       active = false;
     };
-  }, [isDelivery, showDialog, showToast]);
+  }, [isDelivery, reloadNonce, showDialog, showToast]);
 
   const kycStatusLower = (kyc?.status || 'not_started').toLowerCase();
   const isVerified = kycStatusLower === 'verified';
@@ -335,6 +339,17 @@ const DeliveryVehicleDocumentsScreen = ({ navigation }: { navigation: any }) => 
       <ScrollView
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              setRefreshing(true);
+              setReloadNonce((n) => n + 1);
+            }}
+            colors={['#258B3E']}
+            tintColor="#258B3E"
+          />
+        }
       >
         <Animated.View
           style={[
@@ -350,14 +365,11 @@ const DeliveryVehicleDocumentsScreen = ({ navigation }: { navigation: any }) => 
             },
           ]}
         >
-          <TouchableOpacity
-            accessibilityRole="button"
+          <BackButton
             accessibilityLabel="Go back to profile"
             onPress={() => navigation.goBack()}
-            style={styles.backButton}
-          >
-            <Icon name="arrow-left" size={19} color="#1A632C" />
-          </TouchableOpacity>
+            style={{ marginRight: 12 }}
+          />
           <View style={styles.headerCopy}>
             <LocalizedText style={styles.eyebrow}>DELIVERY PARTNER</LocalizedText>
             <LocalizedText style={styles.title}>Vehicle & documents</LocalizedText>

@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
-import { Animated, Easing, KeyboardAvoidingView, Linking, Modal, Platform, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
+import { Animated, Easing, KeyboardAvoidingView, Linking, Modal, Platform, RefreshControl, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
+import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalization } from '../../../shared/i18n/LocalizationProvider';
@@ -280,12 +281,44 @@ const DeliveryOrderDetailsScreen = ({
   const primaryIcon =
     currentStage === 0 ? 'package' : currentStage === 1 ? 'navigation' : 'check';
 
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      const activeOrder = await deliveryApi.getActiveOrder();
+      if (activeOrder && (!order?.backendOrderId || activeOrder.orderId === order.backendOrderId)) {
+        const nextStage =
+          activeOrder.status === 'delivered'
+            ? 3
+            : activeOrder.status === 'out_for_delivery'
+              ? 2
+              : activeOrder.status === 'picked_up'
+                ? 1
+                : 0;
+        setCurrentStage(nextStage);
+      }
+    } catch {
+      // Ignore refresh failure if order is already completed/inactive
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   return (
     <View style={styles.safeArea}>
       <StatusBar barStyle="light-content" />
       <ScrollView
         contentContainerStyle={[styles.content, { paddingBottom: Math.max(insets.bottom + 20, 26) }]}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+            colors={['#258B3E']}
+            tintColor="#258B3E"
+          />
+        }
       >
         <Animated.View
           style={[
@@ -304,14 +337,12 @@ const DeliveryOrderDetailsScreen = ({
         >
           <View style={styles.heroDecorationOne} />
           <View style={styles.heroDecorationTwo} />
-          <TouchableOpacity
-            accessibilityRole="button"
+          <BackButton
+            variant="hero"
             accessibilityLabel="Go back to deliveries"
             onPress={() => navigation.goBack()}
-            style={styles.backButton}
-          >
-            <Icon name="arrow-left" size={19} color="#ffffff" />
-          </TouchableOpacity>
+            style={{ marginBottom: 14 }}
+          />
           <View style={styles.heroLabelRow}>
             <LocalizedText style={styles.heroEyebrow}>DELIVERY DETAILS</LocalizedText>
           </View>

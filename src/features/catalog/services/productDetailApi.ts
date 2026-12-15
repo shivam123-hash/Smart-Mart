@@ -1,4 +1,4 @@
-import { apiClient, resolveMediaUrl } from '../../../shared/api/apiClient';
+import { ApiError, apiClient, resolveMediaUrl } from '../../../shared/api/apiClient';
 import {
   formatPaiseToRupees,
   homeApi,
@@ -139,11 +139,79 @@ export const productDetailApi = {
     );
   },
 
-  getStoreReviews(storeId: string, limit = 10): Promise<ProductReviewsPageResponse> {
-    return apiClient.get<ProductReviewsPageResponse>(
-      `/stores/${encodeURIComponent(storeId)}/reviews?limit=${limit}`,
-      { anonymous: true },
-    );
+  async getStoreReviews(storeId: string, limit = 10): Promise<ProductReviewsPageResponse> {
+    try {
+      return await apiClient.get<ProductReviewsPageResponse>(
+        `/stores/${encodeURIComponent(storeId)}/reviews?limit=${limit}`,
+        { anonymous: true },
+      );
+    } catch (error) {
+      // Backend does not yet expose GET /stores/:id/reviews (404); aggregate from the store's products instead.
+      if (!(error instanceof ApiError) || error.status !== 404) {
+        throw error;
+      }
+
+      const productsPage = await apiClient
+        .get<{ data: MarketProductRow[] }>(
+          `/stores/${encodeURIComponent(storeId)}/products?limit=6`,
+          { anonymous: true },
+        )
+        .catch(() => ({ data: [] as MarketProductRow[] }));
+
+      const productIds = (productsPage.data || []).map((p) => p.id).filter(Boolean);
+      if (productIds.length === 0) {
+        return {
+          data: [],
+          meta: { total: 0, page: 1, limit, pages: 0 },
+          summary: { average: 0, count: 0 },
+        };
+      }
+
+      const reviewPages = await Promise.allSettled(
+        productIds.map((pid) => productDetailApi.getProductReviews(pid, 5)),
+      );
+
+      const allReviews: ProductReviewRow[] = [];
+      let weightedSum = 0;
+      let totalCount = 0;
+      for (const res of reviewPages) {
+        if (res.status !== 'fulfilled') continue;
+        allReviews.push(...(res.value.data || []));
+        if (res.value.summary?.count) {
+          weightedSum += res.value.summary.average * res.value.summary.count;
+          totalCount += res.value.summary.count;
+        }
+      }
+
+      allReviews.sort((a, b) => {
+        const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        return tb - ta;
+      });
+
+      const sliced = allReviews.slice(0, limit);
+      const count = totalCount || allReviews.length;
+      const average =
+        count > 0
+          ? Number(
+              (
+                (weightedSum || allReviews.reduce((acc, r) => acc + r.rating, 0)) /
+                count
+              ).toFixed(1),
+            )
+          : 0;
+
+      return {
+        data: sliced,
+        meta: {
+          total: allReviews.length,
+          page: 1,
+          limit,
+          pages: allReviews.length > 0 ? Math.ceil(allReviews.length / limit) : 0,
+        },
+        summary: { average, count },
+      };
+    }
   },
 
   async getSimilarProducts(aisleKey: string, excludeId: string) {

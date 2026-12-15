@@ -1,8 +1,9 @@
 import React, { useState, useRef, useEffect } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
-import { View, StyleSheet, ScrollView, StatusBar, Animated, Dimensions, FlatList, Keyboard, TextInput as NativeTextInput } from 'react-native';
+import { View, StyleSheet, ScrollView, RefreshControl, StatusBar, Animated, Dimensions, FlatList, Keyboard, TextInput as NativeTextInput } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
+import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getApiErrorMessage } from '../../../shared/api/apiClient';
@@ -39,6 +40,7 @@ const SearchAndFilterScreen = ({ navigation, route }: any) => {
   const [showFilters, setShowFilters] = useState(openFiltersParam);
   const [allProducts, setAllProducts] = useState<any[]>(ALL_PRODUCTS);
   const [isLoading, setIsLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState(0);
   const [results, setResults] = useState<any[]>([]);
@@ -69,7 +71,10 @@ const SearchAndFilterScreen = ({ navigation, route }: any) => {
           }
         })
         .finally(() => {
-          if (active) setIsLoading(false);
+          if (active) {
+            setIsLoading(false);
+            setRefreshing(false);
+          }
         });
     }, 220);
 
@@ -225,13 +230,7 @@ const SearchAndFilterScreen = ({ navigation, route }: any) => {
           },
         ]}
       >
-        <TouchableOpacity
-          onPress={() => navigation.goBack()}
-          style={styles.backButton}
-          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-        >
-          <Icon name="chevron-left" size={26} color="#1a1a1a" />
-        </TouchableOpacity>
+        <BackButton onPress={() => navigation.goBack()} style={styles.backButton} />
 
         <View style={styles.searchBar}>
           <Icon name="search" size={18} color="#7a7a7a" style={styles.searchIcon} />
@@ -442,6 +441,17 @@ const SearchAndFilterScreen = ({ navigation, route }: any) => {
                 keyExtractor={(item) => item.id}
                 numColumns={2}
                 showsVerticalScrollIndicator={false}
+                refreshControl={
+                  <RefreshControl
+                    refreshing={refreshing}
+                    onRefresh={() => {
+                      setRefreshing(true);
+                      setRetryCount((n) => n + 1);
+                    }}
+                    colors={['#258B3E']}
+                    tintColor="#258B3E"
+                  />
+                }
                 contentContainerStyle={[
                   styles.gridContent,
                   { paddingBottom: insets.bottom + 24 },

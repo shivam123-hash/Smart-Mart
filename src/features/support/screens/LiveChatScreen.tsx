@@ -1,8 +1,9 @@
 import React, { useState, useRef, useEffect } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
-import { Alert, View, StyleSheet, ScrollView, StatusBar, Animated, Easing, Platform, KeyboardAvoidingView } from 'react-native';
+import { Alert, View, StyleSheet, ScrollView, RefreshControl, StatusBar, Animated, Easing, Platform, KeyboardAvoidingView } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
+import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { supportApi } from '../services/supportApi';
@@ -183,6 +184,7 @@ const LiveChatScreen = ({ navigation, route }: any) => {
   const [showQuick, setShowQuick] = useState(true);
   const [ticketId, setTicketId] = useState<string | null>(initialTicketId);
   const [isSending, setIsSending] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   // Animations
   const headerAnim = useRef(new Animated.Value(0)).current;
@@ -378,13 +380,7 @@ const LiveChatScreen = ({ navigation, route }: any) => {
           },
         ]}
       >
-        <TouchableOpacity
-          onPress={() => navigation.goBack()}
-          style={styles.backButton}
-          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-        >
-          <Icon name="chevron-left" size={26} color="#1a1a1a" />
-        </TouchableOpacity>
+        <BackButton onPress={() => navigation.goBack()} style={styles.backButton} />
 
         <View style={styles.headerCenter}>
           <View style={styles.headerAvatar}>
@@ -417,6 +413,25 @@ const LiveChatScreen = ({ navigation, route }: any) => {
             ref={scrollRef}
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={() => {
+                  const id = ticketId || initialTicketId;
+                  if (!id) {
+                    setRefreshing(false);
+                    return;
+                  }
+                  setRefreshing(true);
+                  supportApi
+                    .getTicket(id)
+                    .catch(() => {})
+                    .finally(() => setRefreshing(false));
+                }}
+                colors={['#258B3E']}
+                tintColor="#258B3E"
+              />
+            }
             contentContainerStyle={styles.messagesContent}
             onContentSizeChange={scrollToEnd}
           >

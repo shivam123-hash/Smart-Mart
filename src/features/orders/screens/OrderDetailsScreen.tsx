@@ -1,7 +1,8 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { View, StyleSheet, ScrollView, StatusBar, Animated, Easing, Image, Alert } from 'react-native';
+import { View, StyleSheet, ScrollView, RefreshControl, StatusBar, Animated, Easing, Image, Alert } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
+import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ProductDetailPressable } from '../../../shared/components/sharedTransition';
@@ -65,6 +66,7 @@ const OrderDetailsScreen = ({ route, navigation }: any) => {
     const [detail, setDetail] = useState<OrderDetail | null>(null);
     const [cancelling, setCancelling] = useState(false);
     const [reorderItems, setReorderItems] = useState<OrderItem[] | null>(null);
+    const [refreshing, setRefreshing] = useState(false);
 
     const loadDetail = useCallback(async () => {
         if (!isCustomer || !targetOrderId) {
@@ -80,6 +82,15 @@ const OrderDetailsScreen = ({ route, navigation }: any) => {
 
     useEffect(() => {
         loadDetail();
+    }, [loadDetail]);
+
+    const handleRefresh = useCallback(async () => {
+        setRefreshing(true);
+        try {
+            await loadDetail();
+        } finally {
+            setRefreshing(false);
+        }
     }, [loadDetail]);
 
     const order = useMemo(() => {
@@ -321,19 +332,21 @@ const OrderDetailsScreen = ({ route, navigation }: any) => {
                     },
                 ]}
             >
-                <TouchableOpacity
-                    onPress={() => navigation.goBack()}
-                    style={styles.backButton}
-                    hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-                >
-                    <Icon name="chevron-left" size={26} color="#1a1a1a" />
-                </TouchableOpacity>
+                <BackButton onPress={() => navigation.goBack()} />
                 <LocalizedText style={styles.headerTitle}>Order Details</LocalizedText>
                 <View style={{ width: 40 }} />
             </Animated.View>
 
             <ScrollView
                 showsVerticalScrollIndicator={false}
+                refreshControl={
+                    <RefreshControl
+                        refreshing={refreshing}
+                        onRefresh={handleRefresh}
+                        colors={['#258B3E']}
+                        tintColor="#258B3E"
+                    />
+                }
                 contentContainerStyle={[
                     styles.scrollContent,
                     { paddingBottom: insets.bottom + 30 },

@@ -2,8 +2,10 @@ import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react'
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import { View, StyleSheet, ScrollView, StatusBar, Animated, Easing, LayoutAnimation, Platform, UIManager, RefreshControl, ActivityIndicator } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
+import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useFocusCooldown } from '../../../shared/hooks/useFocusCooldown';
 import { useAuth } from '../../auth/context/AuthContext';
 import { ListRowsSkeleton } from '../../../shared/components/ShimmerSkeleton';
 import { AnimatedCardEntrance } from '../../../shared/components/AnimatedCardEntrance';
@@ -146,6 +148,7 @@ const NotificationsScreen = ({ navigation }: any) => {
   const insets = useSafeAreaInsets();
   const { isAuthenticated } = useAuth();
   const { showToast } = useFeedback();
+  const { shouldFetchOnFocus, markFetched } = useFocusCooldown();
   const [notifications, setNotifications] = useState<NotificationItem[]>(
     isAuthenticated ? [] : INITIAL_NOTIFICATIONS,
   );
@@ -264,20 +267,23 @@ const NotificationsScreen = ({ navigation }: any) => {
           loadingMoreRef.current = false;
           setLoadingMore(false);
         } else {
+          markFetched();
           setLoading(false);
           setRefreshing(false);
         }
       }
     }
-  }, [isAuthenticated, showToast]);
+  }, [isAuthenticated, markFetched, showToast]);
 
   useEffect(() => {
     loadNotifications(false);
     const unsubscribe = navigation?.addListener?.('focus', () => {
-      loadNotifications(false);
+      if (shouldFetchOnFocus()) {
+        loadNotifications(false);
+      }
     });
     return unsubscribe;
-  }, [loadNotifications, navigation]);
+  }, [loadNotifications, navigation, shouldFetchOnFocus]);
 
   const unreadCount = serverUnreadCount ?? notifications.filter((n) => !n.read).length;
 
@@ -457,13 +463,7 @@ const NotificationsScreen = ({ navigation }: any) => {
           },
         ]}
       >
-        <TouchableOpacity
-          onPress={() => navigation.goBack()}
-          style={styles.backButton}
-          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-        >
-          <Icon name="chevron-left" size={26} color="#1a1a1a" />
-        </TouchableOpacity>
+        <BackButton onPress={() => navigation.goBack()} />
         <LocalizedText style={styles.headerTitle}>Notifications</LocalizedText>
         <TouchableOpacity
           onPress={markAllRead}
@@ -647,7 +647,7 @@ const NotificationsScreen = ({ navigation }: any) => {
         ))}
         {loadingMore && (
           <View style={styles.loadingMore}>
-            <ActivityIndicator size="small" color="#258B3E" />
+            <ListRowsSkeleton count={2} />
           </View>
         )}
       </ScrollView>

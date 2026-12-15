@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { Animated, Easing, Modal, ScrollView, StatusBar, StyleSheet, TouchableWithoutFeedback, View } from 'react-native';
+import { Animated, Easing, Modal, RefreshControl, ScrollView, StatusBar, StyleSheet, TouchableWithoutFeedback, View } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
+import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../../auth/context/AuthContext';
@@ -48,6 +49,8 @@ const EarningsScreen = ({ navigation }: { navigation: any }) => {
   const [showPeriodMenu, setShowPeriodMenu] = useState(false);
   const [earnings, setEarnings] = useState<EarningsSummary | null>(null);
   const [wallet, setWallet] = useState<WalletSummary | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   const activePeriod = PERIOD_OPTIONS.find((p) => p.id === selectedPeriod) ?? PERIOD_OPTIONS[0];
 
@@ -72,11 +75,12 @@ const EarningsScreen = ({ navigation }: { navigation: any }) => {
           'error',
         );
       }
+      setRefreshing(false);
     });
     return () => {
       active = false;
     };
-  }, [activePeriod.days, isDelivery, showToast]);
+  }, [activePeriod.days, isDelivery, reloadNonce, showToast]);
 
   const slicedDays = earnings?.byDay?.length
     ? earnings.byDay.slice(-activePeriod.days)
@@ -216,7 +220,21 @@ const EarningsScreen = ({ navigation }: { navigation: any }) => {
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar barStyle="dark-content" />
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              setRefreshing(true);
+              setReloadNonce((n) => n + 1);
+            }}
+            colors={['#258B3E']}
+            tintColor="#258B3E"
+          />
+        }
+      >
         <Animated.View
           style={[
             styles.header,
@@ -231,14 +249,10 @@ const EarningsScreen = ({ navigation }: { navigation: any }) => {
             },
           ]}
         >
-          <TouchableOpacity
-            accessibilityRole="button"
-            accessibilityLabel="Go back"
+          <BackButton
             onPress={() => navigation.goBack()}
-            style={styles.backButton}
-          >
-            <Icon name="arrow-left" size={19} color="#1A632C" />
-          </TouchableOpacity>
+            style={{ marginRight: 12 }}
+          />
           <View style={styles.headerCopy}>
             <LocalizedText style={styles.eyebrow}>YOUR MONEY</LocalizedText>
             <LocalizedText style={styles.title}>Earnings</LocalizedText>

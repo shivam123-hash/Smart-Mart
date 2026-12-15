@@ -3,12 +3,14 @@ import LocalizedText from '../../../shared/i18n/LocalizedText';
 import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
 import { View, StyleSheet, ScrollView, StatusBar, Animated, Image, FlatList, Modal, TouchableWithoutFeedback, Dimensions, RefreshControl, KeyboardAvoidingView, Platform, ActivityIndicator } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
+import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { OrderListSkeleton } from '../../../shared/components/ShimmerSkeleton';
 import { AnimatedCardEntrance } from '../../../shared/components/AnimatedCardEntrance';
 import { ProductDetailPressable } from '../../../shared/components/sharedTransition';
 import { useCart } from '../../cart/context/CartContext';
+import { useFocusCooldown } from '../../../shared/hooks/useFocusCooldown';
 import { useAuth } from '../../auth/context/AuthContext';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
 import { getApiErrorMessage } from '../../../shared/api/apiClient';
@@ -53,6 +55,7 @@ const MyOrdersScreen = ({ navigation }: any) => {
   const { isAuthenticated, user } = useAuth();
   const { showToast } = useFeedback();
   const isCustomer = isAuthenticated && user?.role === 'customer';
+  const { shouldFetchOnFocus, markFetched } = useFocusCooldown();
   const insets = useSafeAreaInsets();
   const [activeTab, setActiveTab] = useState('All');
   const [orders, setOrders] = useState<MappedOrderCard[]>(ORDERS as MappedOrderCard[]);
@@ -108,20 +111,23 @@ const MyOrdersScreen = ({ navigation }: any) => {
       }
     } finally {
       if (requestId === orderRequestId.current) {
+        markFetched();
         setLoading(false);
         setLoadingMore(false);
         setRefreshing(false);
       }
     }
-  }, [activeTab, isCustomer, showToast]);
+  }, [activeTab, isCustomer, markFetched, showToast]);
 
   useEffect(() => {
     loadOrders(false, 1);
     const unsubscribe = navigation?.addListener?.('focus', () => {
-      loadOrders(true, 1);
+      if (shouldFetchOnFocus()) {
+        loadOrders(true, 1);
+      }
     });
     return unsubscribe;
-  }, [loadOrders, navigation]);
+  }, [loadOrders, navigation, shouldFetchOnFocus]);
 
   // Animations
   const headerAnim = useRef(new Animated.Value(0)).current;
@@ -315,9 +321,7 @@ const MyOrdersScreen = ({ navigation }: any) => {
           },
         ]}
       >
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backButton} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}>
-          <Icon name="chevron-left" size={26} color="#1a1a1a" />
-        </TouchableOpacity>
+        <BackButton onPress={() => navigation.goBack()} />
         <LocalizedText style={styles.headerTitle}>My Orders</LocalizedText>
         <View style={{ width: 40 }} />
       </Animated.View>
@@ -371,7 +375,7 @@ const MyOrdersScreen = ({ navigation }: any) => {
             }
             onEndReached={loadNextPage}
             onEndReachedThreshold={0.4}
-            ListFooterComponent={loadingMore ? <ActivityIndicator color="#258B3E" /> : undefined}
+            ListFooterComponent={loadingMore ? <OrderListSkeleton count={1} /> : undefined}
             contentContainerStyle={[styles.listContent, { paddingBottom: insets.bottom + 24 }]}
             renderItem={({ item, index }) => {
               return (

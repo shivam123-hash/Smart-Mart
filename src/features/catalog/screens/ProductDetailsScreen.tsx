@@ -1,7 +1,8 @@
 import React, { useRef, useState, useEffect, useMemo } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { View, StyleSheet, ScrollView, Image, Dimensions, FlatList, Animated, Platform } from 'react-native';
+import { View, StyleSheet, ScrollView, RefreshControl, Image, Dimensions, FlatList, Animated, Platform } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
+import BackButton from '../../../shared/components/BackButton';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { getApiErrorMessage } from '../../../shared/api/apiClient';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
@@ -37,11 +38,54 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
         : 0;
   const carouselRef = useRef<FlatList>(null);
   const scrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefresh = async () => {
+    const productId = item?.id ?? initialItem?.id;
+    if (!productId) return;
+    setRefreshing(true);
+    try {
+      const [detailRes, reviewsRes] = await Promise.allSettled([
+        productDetailApi.getProductById(productId),
+        productDetailApi.getProductReviews(productId, 10),
+      ]);
+      if (detailRes.status === 'fulfilled') {
+        const mapped = mapDetailToCard(detailRes.value);
+        setItem((prev: any) => ({ ...prev, ...mapped }));
+      }
+      if (reviewsRes.status === 'fulfilled') {
+        const page = reviewsRes.value;
+        if (page.summary && page.summary.count > 0) {
+          setReviewSummary(page.summary);
+        }
+        setProductReviews(page.data.map(mapReviewRow));
+      }
+    } finally {
+      setRefreshing(false);
+    }
+  };
   const similarCardRefs = useRef<
     Record<string, React.ElementRef<typeof View> | null>
   >({});
   const { openProduct } = useSharedTransition();
-  const { addProduct, itemCount } = useCart();
+  const { items: cartItems, addProduct, updateQuantity, itemCount } = useCart();
+  const cartEntry = cartItems.find(
+    (entry) => entry.productId === item?.id || entry.key === item?.id,
+  );
+  const cartQty = cartEntry?.quantity ?? 0;
+  const qtyPopScale = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    if (cartQty <= 0) return;
+    qtyPopScale.setValue(0.84);
+    Animated.spring(qtyPopScale, {
+      toValue: 1,
+      damping: 14,
+      stiffness: 280,
+      mass: 0.6,
+      useNativeDriver: true,
+    }).start();
+  }, [cartQty, qtyPopScale]);
   const { isAuthenticated } = useAuth();
   const { showToast } = useFeedback();
   const { isFavorite: isProductFavorite, toggleFavorite } = useWishlist();
@@ -177,11 +221,13 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
 
   const handleAddToCart = () => {
     addProduct(item);
-    navigation.navigate('CartScreen');
   };
 
   const handleBuyNow = () => {
-    handleAddToCart();
+    if (cartQty === 0) {
+      addProduct(item);
+    }
+    navigation.navigate('CartScreen');
   };
 
   const scrollToReviews = () => {
@@ -227,9 +273,7 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.headerIcon} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-          <Icon name="chevron-left" size={24} color="#1a1a1a" />
-        </TouchableOpacity>
+        <BackButton onPress={() => navigation.goBack()} />
         <LocalizedText style={styles.headerTitle}>Item Details</LocalizedText>
         <TouchableOpacity
           style={styles.cartIconWrapper}
@@ -245,7 +289,19 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
         </TouchableOpacity>
       </View>
 
-      <ScrollView ref={scrollRef} showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
+      <ScrollView
+        ref={scrollRef}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+            colors={['#258B3E']}
+            tintColor="#258B3E"
+          />
+        }
+        contentContainerStyle={styles.scrollContent}
+      >
         
         {/* Product Image Carousel */}
         <View style={styles.imageContainer}>
@@ -680,10 +736,38 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
           },
         ]}
       >
-        <TouchableOpacity style={styles.addToCartBtn} activeOpacity={0.85} onPress={handleAddToCart}>
-          <Icon name="shopping-bag" size={18} color="#258B3E" style={{ marginRight: 8 }} />
-          <LocalizedText style={styles.addToCartBtnText}>Add to Cart</LocalizedText>
-        </TouchableOpacity>
+        {cartQty > 0 && cartEntry ? (
+          <View style={styles.qtyStepperBox}>
+            <TouchableOpacity
+              style={styles.qtyStepperBtn}
+              activeOpacity={0.8}
+              onPress={() => updateQuantity(cartEntry.key, -1)}
+              accessibilityRole="button"
+              accessibilityLabel="Decrease quantity"
+            >
+              <Icon name="minus" size={16} color="#258B3E" />
+            </TouchableOpacity>
+            <Animated.View style={{ transform: [{ scale: qtyPopScale }] }}>
+              <LocalizedText style={styles.qtyStepperText} numberOfLines={1}>
+                {cartQty} added
+              </LocalizedText>
+            </Animated.View>
+            <TouchableOpacity
+              style={styles.qtyStepperBtn}
+              activeOpacity={0.8}
+              onPress={() => updateQuantity(cartEntry.key, 1)}
+              accessibilityRole="button"
+              accessibilityLabel="Increase quantity"
+            >
+              <Icon name="plus" size={16} color="#258B3E" />
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <TouchableOpacity style={styles.addToCartBtn} activeOpacity={0.85} onPress={handleAddToCart}>
+            <Icon name="shopping-bag" size={18} color="#258B3E" style={{ marginRight: 8 }} />
+            <LocalizedText style={styles.addToCartBtnText}>Add to Cart</LocalizedText>
+          </TouchableOpacity>
+        )}
         <TouchableOpacity style={styles.buyNowBtn} activeOpacity={0.85} onPress={handleBuyNow}>
           <LocalizedText style={styles.buyNowBtnText}>Buy Now</LocalizedText>
         </TouchableOpacity>
@@ -1010,6 +1094,32 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     marginRight: 12,
+  },
+  qtyStepperBox: {
+    flex: 1,
+    height: 50,
+    borderRadius: 16,
+    backgroundColor: '#EAF5ED',
+    borderWidth: 1.5,
+    borderColor: '#258B3E',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 8,
+    marginRight: 12,
+  },
+  qtyStepperBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: '#ffffff',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  qtyStepperText: {
+    fontSize: 13,
+    fontFamily: 'Poppins-SemiBold',
+    color: '#1A632C',
   },
   addToCartBtnText: {
     fontSize: 15,

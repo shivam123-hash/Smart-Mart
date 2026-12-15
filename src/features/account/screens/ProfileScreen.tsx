@@ -1,7 +1,6 @@
-import React, { useCallback, useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { View, StyleSheet, ScrollView, StatusBar, Animated, Easing } from 'react-native';
-import { useFocusEffect } from '@react-navigation/native';
+import { View, StyleSheet, ScrollView, RefreshControl, StatusBar, Animated, Easing } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -83,29 +82,47 @@ const ProfileScreen = ({ navigation }: any) => {
 
     const [showLogout, setShowLogout] = useState(false);
     const [loggingOut, setLoggingOut] = useState(false);
+    const [refreshingProfile, setRefreshingProfile] = useState(false);
+    const hasFetchedProfileRef = useRef(false);
 
-    useFocusEffect(
-        useCallback(() => {
-            if (!isAuthenticated) return undefined;
-            let active = true;
-            profileApi
-                .getProfile()
-                .then((profile) => {
-                    if (active) void refreshProfile(profile);
-                })
-                .catch((error) => {
-                    if (active) {
-                        showToast(
-                            getApiErrorMessage(error, 'Could not refresh your profile.'),
-                            'error',
-                        );
-                    }
-                });
-            return () => {
-                active = false;
-            };
-        }, [isAuthenticated, refreshProfile, showToast]),
-    );
+    const handleRefreshProfile = async () => {
+        if (!isAuthenticated) return;
+        setRefreshingProfile(true);
+        try {
+            const profile = await profileApi.getProfile();
+            await refreshProfile(profile);
+        } catch (error) {
+            showToast(
+                getApiErrorMessage(error, 'Could not refresh your profile.'),
+                'error',
+            );
+        } finally {
+            setRefreshingProfile(false);
+        }
+    };
+
+    useEffect(() => {
+        if (!isAuthenticated || hasFetchedProfileRef.current) return;
+        hasFetchedProfileRef.current = true;
+        let active = true;
+        profileApi
+            .getProfile()
+            .then((profile) => {
+                if (active) void refreshProfile(profile);
+            })
+            .catch((error) => {
+                if (active) {
+                    hasFetchedProfileRef.current = false;
+                    showToast(
+                        getApiErrorMessage(error, 'Could not refresh your profile.'),
+                        'error',
+                    );
+                }
+            });
+        return () => {
+            active = false;
+        };
+    }, [isAuthenticated, refreshProfile, showToast]);
 
     // Animations
     const headerAnim = useRef(new Animated.Value(0)).current;
@@ -217,6 +234,14 @@ const ProfileScreen = ({ navigation }: any) => {
 
             <ScrollView
                 showsVerticalScrollIndicator={false}
+                refreshControl={
+                    <RefreshControl
+                        refreshing={refreshingProfile}
+                        onRefresh={handleRefreshProfile}
+                        colors={['#258B3E']}
+                        tintColor="#258B3E"
+                    />
+                }
                 contentContainerStyle={[
                     styles.scrollContent,
                     { paddingBottom: insets.bottom + 96 },

@@ -1,9 +1,11 @@
 import React, { useState, useRef, useEffect } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { View, StyleSheet, ScrollView, StatusBar, Animated, Platform, Easing, Modal, TouchableWithoutFeedback, Dimensions } from 'react-native';
+import { View, StyleSheet, ScrollView, RefreshControl, StatusBar, Animated, Platform, Easing, Modal, TouchableWithoutFeedback, Dimensions } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
+import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useFocusCooldown } from '../../../shared/hooks/useFocusCooldown';
 import { useAuth } from '../../auth/context/AuthContext';
 import { ListRowsSkeleton } from '../../../shared/components/ShimmerSkeleton';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
@@ -18,9 +20,11 @@ const AddressScreen = ({ navigation }: any) => {
   const insets = useSafeAreaInsets();
   const { isAuthenticated, user } = useAuth();
   const isCustomer = isAuthenticated && user?.role === 'customer';
+  const { shouldFetchOnFocus, markFetched } = useFocusCooldown();
   const { showDialog, showToast } = useFeedback();
   const [addresses, setAddresses] = useState<any[]>(INITIAL_ADDRESSES);
   const [loadingAddresses, setLoadingAddresses] = useState(isCustomer);
+  const [refreshing, setRefreshing] = useState(false);
   const [addressLoadError, setAddressLoadError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState('');
   const [isSavingDefault, setIsSavingDefault] = useState(false);
@@ -52,15 +56,26 @@ const AddressScreen = ({ navigation }: any) => {
       setAddressLoadError(message);
       showToast(message, 'error');
     } finally {
+      markFetched();
       setLoadingAddresses(false);
+      setRefreshing(false);
     }
-  }, [isCustomer, showToast, user?.name]);
+  }, [isCustomer, markFetched, showToast, user?.name]);
+
+  const handleRefresh = React.useCallback(() => {
+    setRefreshing(true);
+    loadAddresses();
+  }, [loadAddresses]);
 
   useEffect(() => {
     loadAddresses();
-    const unsubscribe = navigation.addListener('focus', loadAddresses);
+    const unsubscribe = navigation.addListener('focus', () => {
+      if (shouldFetchOnFocus()) {
+        loadAddresses();
+      }
+    });
     return unsubscribe;
-  }, [loadAddresses, navigation]);
+  }, [loadAddresses, navigation, shouldFetchOnFocus]);
 
   // Sheets state
   const [showCurrentLocation, setShowCurrentLocation] = useState(false);
@@ -353,13 +368,7 @@ const AddressScreen = ({ navigation }: any) => {
           },
         ]}
       >
-        <TouchableOpacity
-          onPress={() => navigation.goBack()}
-          style={styles.backButton}
-          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-        >
-          <Icon name="chevron-left" size={26} color="#1a1a1a" />
-        </TouchableOpacity>
+        <BackButton onPress={() => navigation.goBack()} />
 
         <LocalizedText style={styles.headerTitle}>Select Address</LocalizedText>
         <View style={{ width: 40 }} />
@@ -367,6 +376,14 @@ const AddressScreen = ({ navigation }: any) => {
 
       <ScrollView
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+            colors={['#258B3E']}
+            tintColor="#258B3E"
+          />
+        }
         contentContainerStyle={[
           styles.scrollContent,
           { paddingBottom: insets.bottom + 110 },

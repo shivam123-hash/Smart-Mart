@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { Animated, Easing, Image, Platform, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
+import { Animated, Easing, Image, Platform, RefreshControl, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
+import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getApiErrorMessage } from '../../../shared/api/apiClient';
@@ -27,6 +28,7 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
   const isOpen = shop.isOpen !== false;
   const [shopProducts, setShopProducts] = useState<any[]>([]);
   const [loadingProducts, setLoadingProducts] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [productsError, setProductsError] = useState<string | null>(null);
   const [productRetry, setProductRetry] = useState(0);
   const [shopReviews, setShopReviews] = useState<any[]>([]);
@@ -103,7 +105,10 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
         }
       })
       .finally(() => {
-        if (active) setLoadingProducts(false);
+        if (active) {
+          setLoadingProducts(false);
+          setRefreshing(false);
+        }
       });
     return () => {
       active = false;
@@ -177,15 +182,7 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <StatusBar barStyle="dark-content" />
       <Animated.View style={[styles.header, entranceStyle(entranceAnims[0])]}>
-        <TouchableOpacity
-          onPress={() => navigation.goBack()}
-          style={styles.backButton}
-          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-          accessibilityRole="button"
-          accessibilityLabel="Go back"
-        >
-          <Icon name="chevron-left" size={26} color="#1a1a1a" />
-        </TouchableOpacity>
+        <BackButton onPress={() => navigation.goBack()} />
         <LocalizedText style={styles.headerTitle}>Shop Details</LocalizedText>
         <TouchableOpacity
           style={styles.cartButton}
@@ -204,6 +201,18 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
 
       <ScrollView
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              setRefreshing(true);
+              setProductRetry((c) => c + 1);
+              setReviewRetry((c) => c + 1);
+            }}
+            colors={['#258B3E']}
+            tintColor="#258B3E"
+          />
+        }
         contentContainerStyle={[
           styles.scrollContent,
           { paddingBottom: insets.bottom + 28 },
@@ -264,12 +273,19 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
           </View>
           {reviewsError ? (
             <View style={styles.dataErrorCard} accessibilityLiveRegion="polite">
+              <View style={styles.dataErrorIcon}>
+                <Icon name="alert-circle" size={20} color="#D64545" />
+              </View>
+              <LocalizedText style={styles.dataErrorTitle}>Unable to load reviews</LocalizedText>
               <LocalizedText style={styles.dataErrorText}>{reviewsError}</LocalizedText>
               <TouchableOpacity
+                style={styles.dataErrorRetryBtn}
                 onPress={() => setReviewRetry((count) => count + 1)}
+                activeOpacity={0.85}
                 accessibilityRole="button"
               >
-                <LocalizedText style={styles.retryText}>Try loading reviews again</LocalizedText>
+                <Icon name="refresh-cw" size={13} color="#ffffff" />
+                <LocalizedText style={styles.retryButtonText}>Try again</LocalizedText>
               </TouchableOpacity>
             </View>
           ) : shopReviews.length === 0 ? (
@@ -637,15 +653,44 @@ const styles = StyleSheet.create({
     lineHeight: 19,
   },
   dataErrorCard: {
-    padding: 14,
-    borderRadius: 12,
-    backgroundColor: '#fef2f2',
+    alignItems: 'center',
+    padding: 20,
+    borderRadius: 18,
+    backgroundColor: '#FFFDFD',
+    borderWidth: 1,
+    borderColor: '#F3D8D8',
+  },
+  dataErrorIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: '#FEF2F2',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 10,
+  },
+  dataErrorTitle: {
+    color: '#1a1a1a',
+    fontSize: 14,
+    fontFamily: 'Poppins-SemiBold',
+    marginBottom: 4,
   },
   dataErrorText: {
-    color: '#991b1b',
-    fontSize: 12,
+    color: '#68756b',
+    fontSize: 12.5,
     lineHeight: 19,
-    fontFamily: 'Poppins-Medium',
+    textAlign: 'center',
+    fontFamily: 'Poppins-Regular',
+  },
+  dataErrorRetryBtn: {
+    marginTop: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 18,
+    paddingVertical: 9,
+    borderRadius: 12,
+    backgroundColor: '#258B3E',
   },
   retryButton: {
     marginTop: 12,

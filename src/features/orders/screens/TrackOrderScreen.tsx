@@ -1,7 +1,8 @@
 import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { View, StyleSheet, ScrollView, StatusBar, Animated, Easing } from 'react-native';
+import { View, StyleSheet, ScrollView, RefreshControl, StatusBar, Animated, Easing } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
+import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../../auth/context/AuthContext';
@@ -86,6 +87,7 @@ const TrackOrderScreen = ({ route, navigation }: any) => {
   const targetOrderId: string | undefined = order?.orderId || route?.params?.orderId;
 
   const [trackData, setTrackData] = useState<TrackView | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   const loadTracking = useCallback(async () => {
     if (!isCustomer || !targetOrderId) {
@@ -104,12 +106,33 @@ const TrackOrderScreen = ({ route, navigation }: any) => {
     loadTracking();
   }, [loadTracking]);
 
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await loadTracking();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [loadTracking]);
+
+  const rawTrackStatus = (trackData?.status || order?.rawStatus || order?.status || '').toLowerCase();
+  const isTerminalStatus = ['delivered', 'cancelled', 'rejected'].includes(rawTrackStatus);
+
+  useEffect(() => {
+    if (!isCustomer || !targetOrderId || isTerminalStatus) {
+      return;
+    }
+    const interval = setInterval(() => {
+      loadTracking();
+    }, 10000);
+    return () => clearInterval(interval);
+  }, [isCustomer, targetOrderId, isTerminalStatus, loadTracking]);
+
   const timeline = useMemo(() => buildTimelineFromTrack(trackData), [trackData]);
   const statusInfo = useMemo(
     () => formatOrderStatusLabel(trackData?.status || order?.rawStatus || order?.status || 'out_for_delivery'),
     [trackData?.status, order?.rawStatus, order?.status],
   );
-  const rawTrackStatus = (trackData?.status || order?.rawStatus || order?.status || '').toLowerCase();
   const etaText =
     rawTrackStatus === 'delivered'
       ? 'Delivered'
@@ -241,19 +264,21 @@ const TrackOrderScreen = ({ route, navigation }: any) => {
           },
         ]}
       >
-        <TouchableOpacity
-          onPress={() => navigation.goBack()}
-          style={styles.backButton}
-          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-        >
-          <Icon name="chevron-left" size={26} color="#1a1a1a" />
-        </TouchableOpacity>
+        <BackButton onPress={() => navigation.goBack()} />
         <LocalizedText style={styles.headerTitle}>Track Order</LocalizedText>
         <View style={{ width: 40 }} />
       </Animated.View>
 
       <ScrollView
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+            colors={['#258B3E']}
+            tintColor="#258B3E"
+          />
+        }
         contentContainerStyle={[
           styles.scrollContent,
           { paddingBottom: insets.bottom + 30 },

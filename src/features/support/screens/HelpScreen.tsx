@@ -1,8 +1,9 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
-import { Alert, View, StyleSheet, ScrollView, StatusBar, Animated, Easing, LayoutAnimation, Linking, Platform, UIManager } from 'react-native';
+import { Alert, View, StyleSheet, ScrollView, RefreshControl, StatusBar, Animated, Easing, LayoutAnimation, Linking, Platform, UIManager } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
+import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { supportApi } from '../services/supportApi';
@@ -10,6 +11,7 @@ import { getFallbackFaqs } from '../services/supportApi';
 import type { Faq, FaqCategory } from '../services/supportApi';
 import { useAuth } from '../../auth/context/AuthContext';
 import { ApiError, getApiErrorMessage } from '../../../shared/api/apiClient';
+import { ListRowsSkeleton } from '../../../shared/components/ShimmerSkeleton';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);
@@ -111,6 +113,8 @@ const HelpScreen = ({ navigation }: any) => {
   const [faqErrorMessage, setFaqErrorMessage] = useState<string | null>(null);
   const [supportPhone, setSupportPhone] = useState<string | null>(null);
   const [supportEmail, setSupportEmail] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const faqAudience = user?.role === 'delivery' ? 'delivery' : 'customer';
 
   // Animations
@@ -144,7 +148,10 @@ const HelpScreen = ({ navigation }: any) => {
         }
       })
       .finally(() => {
-        if (active) setFaqLoading(false);
+        if (active) {
+          setFaqLoading(false);
+          setRefreshing(false);
+        }
       });
 
     supportApi
@@ -166,7 +173,7 @@ const HelpScreen = ({ navigation }: any) => {
     return () => {
       active = false;
     };
-  }, [faqAudience]);
+  }, [faqAudience, reloadNonce]);
 
   useEffect(() => {
     Animated.stagger(70, [
@@ -294,13 +301,7 @@ const HelpScreen = ({ navigation }: any) => {
           },
         ]}
       >
-        <TouchableOpacity
-          onPress={() => navigation.goBack()}
-          style={styles.backButton}
-          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-        >
-          <Icon name="chevron-left" size={26} color="#1a1a1a" />
-        </TouchableOpacity>
+        <BackButton onPress={() => navigation.goBack()} />
         <LocalizedText style={styles.headerTitle}>Help & Support</LocalizedText>
         <View style={{ width: 40 }} />
       </Animated.View>
@@ -308,6 +309,17 @@ const HelpScreen = ({ navigation }: any) => {
       <ScrollView
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              setRefreshing(true);
+              setReloadNonce((n) => n + 1);
+            }}
+            colors={['#258B3E']}
+            tintColor="#258B3E"
+          />
+        }
         contentContainerStyle={[
           styles.scrollContent,
           { paddingBottom: insets.bottom + 30 },
@@ -449,9 +461,7 @@ const HelpScreen = ({ navigation }: any) => {
           </ScrollView>
 
           {faqLoading ? (
-            <View style={styles.emptyWrapper}>
-              <LocalizedText style={styles.emptySubtitle}>Loading help content...</LocalizedText>
-            </View>
+            <ListRowsSkeleton count={4} />
           ) : filteredFaqs.length > 0 ? (
             <View style={styles.faqCard}>
               {filteredFaqs.map((faq, index) => (

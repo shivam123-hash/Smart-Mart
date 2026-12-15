@@ -1,12 +1,14 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { View, StyleSheet, ScrollView, Image, StatusBar, Animated, Platform, Easing, ActivityIndicator, TextInput, KeyboardAvoidingView } from 'react-native';
+import { View, StyleSheet, ScrollView, RefreshControl, Image, StatusBar, Animated, Platform, Easing, ActivityIndicator, TextInput, KeyboardAvoidingView, Modal } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
+import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ProductDetailPressable } from '../../../shared/components/sharedTransition';
 import RazorpayCheckout from 'react-native-razorpay';
 import { getApiErrorMessage } from '../../../shared/api/apiClient';
+import { useFocusCooldown } from '../../../shared/hooks/useFocusCooldown';
 import { useAuth } from '../../auth/context/AuthContext';
 import { CustomerAddress, homeApi } from '../../home/services/homeApi';
 import {
@@ -69,6 +71,7 @@ const CartScreen = ({ navigation, route }: CartScreenProps) => {
     } = useCart();
     const { isAuthenticated, user } = useAuth();
     const isCustomer = isAuthenticated && user?.role === 'customer';
+    const { shouldFetchOnFocus, markFetched } = useFocusCooldown();
     const { showDialog, showToast } = useFeedback();
 
     const bottomBarAnim = useRef(new Animated.Value(0)).current;
@@ -79,6 +82,8 @@ const CartScreen = ({ navigation, route }: CartScreenProps) => {
     const checkoutRequest = useRef<{ fingerprint: string; key: string } | null>(null);
     const processingRef = useRef(false);
     const [isProcessingPayment, setIsProcessingPayment] = useState(false);
+    const [showDevRazorpayModal, setShowDevRazorpayModal] = useState(false);
+    const [refreshingCart, setRefreshingCart] = useState(false);
     const [couponInput, setCouponInput] = useState(
         typeof route?.params?.initialCoupon === 'string' ? route.params.initialCoupon : '',
     );
@@ -209,17 +214,29 @@ const CartScreen = ({ navigation, route }: CartScreenProps) => {
             showToast(getApiErrorMessage(error, 'Could not load your saved addresses.'), 'error');
             return null;
         } finally {
+            markFetched();
             setAddressesLoading(false);
         }
-    }, [isCustomer, showToast]);
+    }, [isCustomer, markFetched, showToast]);
 
     useEffect(() => {
         loadAddresses();
         const unsubscribe = navigation?.addListener?.('focus', () => {
-            loadAddresses();
+            if (shouldFetchOnFocus()) {
+                loadAddresses();
+            }
         });
         return unsubscribe;
-    }, [loadAddresses, navigation]);
+    }, [loadAddresses, navigation, shouldFetchOnFocus]);
+
+    const handleRefreshCart = useCallback(async () => {
+        setRefreshingCart(true);
+        try {
+            await Promise.all([refreshCart(), loadAddresses()]);
+        } finally {
+            setRefreshingCart(false);
+        }
+    }, [loadAddresses, refreshCart]);
 
     // Server-side checkout quote, debounced so rapid +/- taps produce one request.
     useEffect(() => {
@@ -245,9 +262,17 @@ const CartScreen = ({ navigation, route }: CartScreenProps) => {
                     setQuoteError(null);
                     setIsQuoting(false);
 
-                    if (res.payment?.online?.available === false && paymentMethod === 'online') {
+                    if (
+                        res.payment?.online?.available === false &&
+                        paymentMethod === 'online' &&
+                        res.payment?.cod?.available !== false
+                    ) {
                         setPaymentMethod('cod');
-                    } else if (res.payment?.cod?.available === false && paymentMethod === 'cod') {
+                    } else if (
+                        res.payment?.cod?.available === false &&
+                        paymentMethod === 'cod' &&
+                        res.payment?.online?.available !== false
+                    ) {
                         setPaymentMethod('online');
                     }
 
@@ -351,7 +376,9 @@ const CartScreen = ({ navigation, route }: CartScreenProps) => {
     );
     const quoteBlocked = Boolean(quoteError) || Boolean(quote && !quote.checkoutReady);
     const codAvailable = quote?.payment?.cod?.available !== false;
-    const onlineAvailable = quote?.payment?.online?.available !== false;
+    const serverOnlineAvailable = quote?.payment?.online?.available !== false;
+    const isDummyRazorpayDev = __DEV__ && !serverOnlineAvailable;
+    const onlineAvailable = serverOnlineAvailable || isDummyRazorpayDev;
     const selectedMethodUnavailable = paymentMethod === 'online' ? !onlineAvailable : !codAvailable;
     const checkoutBlocked =
         isCustomer &&
@@ -446,6 +473,11 @@ const CartScreen = ({ navigation, route }: CartScreenProps) => {
                     'Cannot place order',
                     quote.issues[0]?.message ?? 'Please review your cart and try again.',
                 );
+                return;
+            }
+
+            if (paymentMethod === 'online' && isDummyRazorpayDev) {
+                setShowDevRazorpayModal(true);
                 return;
             }
 
@@ -576,14 +608,7 @@ const CartScreen = ({ navigation, route }: CartScreenProps) => {
 
             {/* Header */}
             <View style={styles.header}>
-                <TouchableOpacity
-                    onPress={() => navigation.goBack()}
-                    style={styles.backButton}
-                    hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-                    activeOpacity={0.7}
-                >
-                    <Icon name="chevron-left" size={26} color="#1a1a1a" />
-                </TouchableOpacity>
+                <BackButton onPress={() => navigation.goBack()} />
 
                 <LocalizedText style={styles.headerTitle}>My Cart</LocalizedText>
 
@@ -646,6 +671,14 @@ const CartScreen = ({ navigation, route }: CartScreenProps) => {
                     <ScrollView
                         showsVerticalScrollIndicator={false}
                         keyboardShouldPersistTaps="handled"
+                        refreshControl={
+                            <RefreshControl
+                                refreshing={refreshingCart}
+                                onRefresh={handleRefreshCart}
+                                colors={['#258B3E']}
+                                tintColor="#258B3E"
+                            />
+                        }
                         contentContainerStyle={[
                             styles.scrollContent,
                             { paddingBottom: 24 + tabBarClearance },
@@ -855,7 +888,11 @@ const CartScreen = ({ navigation, route }: CartScreenProps) => {
                                 <LocalizedText style={styles.checkoutOptionTitle}>Payment Method</LocalizedText>
                                 <View style={styles.paymentMethodRow}>
                                     {([
-                                        { id: 'online' as PaymentMethod, label: 'Pay Online (Razorpay)', available: onlineAvailable },
+                                        {
+                                            id: 'online' as PaymentMethod,
+                                            label: isDummyRazorpayDev ? 'Pay Online (Dev Test)' : 'Pay Online (Razorpay)',
+                                            available: onlineAvailable,
+                                        },
                                         { id: 'cod' as PaymentMethod, label: 'Cash on Delivery', available: codAvailable },
                                     ]).map((method) => {
                                         const selected = paymentMethod === method.id && method.available;
@@ -1159,6 +1196,69 @@ const CartScreen = ({ navigation, route }: CartScreenProps) => {
                         </Animated.View>
                     </ScrollView>
                 </KeyboardAvoidingView>
+            )}
+
+            {/* Dev-only Razorpay Test Mode Simulator */}
+            {__DEV__ && (
+                <Modal
+                    visible={showDevRazorpayModal}
+                    transparent
+                    animationType="fade"
+                    statusBarTranslucent
+                    onRequestClose={() => setShowDevRazorpayModal(false)}
+                >
+                    <View style={styles.devRzModalBackdrop}>
+                        <View style={styles.devRzModalCard}>
+                            <View style={styles.devRzHeader}>
+                                <View style={styles.devRzBadge}>
+                                    <LocalizedText style={styles.devRzBadgeText}>RAZORPAY DEV MODE</LocalizedText>
+                                </View>
+                                <LocalizedText style={styles.devRzTitle}>
+                                    {store?.storeName || 'SmartMartKart'}
+                                </LocalizedText>
+                                <LocalizedText style={styles.devRzAmount}>
+                                    ₹{total.toFixed(2)}
+                                </LocalizedText>
+                                <LocalizedText style={styles.devRzSubtitle}>
+                                    Simulated online checkout (active only in dev mode when server Razorpay keys are off).
+                                </LocalizedText>
+                            </View>
+
+                            <TouchableOpacity
+                                style={styles.devRzSuccessBtn}
+                                activeOpacity={0.85}
+                                onPress={() => {
+                                    setShowDevRazorpayModal(false);
+                                    const devOrderNo = `DEV-${Date.now().toString().slice(-6)}`;
+                                    clearSharedCart();
+                                    showDialog(
+                                        'Order confirmed! (Dev Test)',
+                                        `Simulated Razorpay payment succeeded for Order #${devOrderNo} (₹${total.toFixed(2)}).`,
+                                    );
+                                    navigation.navigate('MyOrdersScreen');
+                                }}
+                            >
+                                <Icon name="check-circle" size={18} color="#ffffff" />
+                                <LocalizedText style={styles.devRzSuccessBtnText}>
+                                    Simulate Payment Success
+                                </LocalizedText>
+                            </TouchableOpacity>
+
+                            <TouchableOpacity
+                                style={styles.devRzCancelBtn}
+                                activeOpacity={0.85}
+                                onPress={() => {
+                                    setShowDevRazorpayModal(false);
+                                    showToast('Payment cancelled (Dev Test).', 'info');
+                                }}
+                            >
+                                <LocalizedText style={styles.devRzCancelBtnText}>
+                                    Cancel Payment
+                                </LocalizedText>
+                            </TouchableOpacity>
+                        </View>
+                    </View>
+                </Modal>
             )}
         </View>
     );
@@ -1843,6 +1943,88 @@ const styles = StyleSheet.create({
         fontSize: 12,
         fontFamily: 'Poppins-Bold',
         color: '#1A632C',
+    },
+    devRzModalBackdrop: {
+        flex: 1,
+        backgroundColor: 'rgba(15, 28, 19, 0.56)',
+        justifyContent: 'center',
+        alignItems: 'center',
+        paddingHorizontal: 24,
+    },
+    devRzModalCard: {
+        width: '100%',
+        maxWidth: 360,
+        backgroundColor: '#ffffff',
+        borderRadius: 24,
+        padding: 22,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 10 },
+        shadowOpacity: 0.2,
+        shadowRadius: 20,
+        elevation: 16,
+    },
+    devRzHeader: {
+        alignItems: 'center',
+        marginBottom: 20,
+    },
+    devRzBadge: {
+        backgroundColor: '#EAF5ED',
+        paddingHorizontal: 10,
+        paddingVertical: 4,
+        borderRadius: 999,
+        marginBottom: 10,
+    },
+    devRzBadgeText: {
+        fontSize: 10,
+        fontFamily: 'Poppins-Bold',
+        color: '#258B3E',
+        letterSpacing: 0.6,
+    },
+    devRzTitle: {
+        fontSize: 16,
+        fontFamily: 'Poppins-SemiBold',
+        color: '#1a1a1a',
+    },
+    devRzAmount: {
+        fontSize: 28,
+        fontFamily: 'Poppins-Bold',
+        color: '#258B3E',
+        marginTop: 4,
+    },
+    devRzSubtitle: {
+        fontSize: 12,
+        fontFamily: 'Poppins-Regular',
+        color: '#6b7280',
+        textAlign: 'center',
+        marginTop: 6,
+        lineHeight: 18,
+    },
+    devRzSuccessBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 8,
+        backgroundColor: '#258B3E',
+        borderRadius: 14,
+        height: 48,
+        marginBottom: 10,
+    },
+    devRzSuccessBtnText: {
+        color: '#ffffff',
+        fontSize: 14,
+        fontFamily: 'Poppins-SemiBold',
+    },
+    devRzCancelBtn: {
+        alignItems: 'center',
+        justifyContent: 'center',
+        height: 44,
+        borderRadius: 14,
+        backgroundColor: '#f3f4f6',
+    },
+    devRzCancelBtnText: {
+        color: '#4b5563',
+        fontSize: 13,
+        fontFamily: 'Poppins-Medium',
     },
 });
 

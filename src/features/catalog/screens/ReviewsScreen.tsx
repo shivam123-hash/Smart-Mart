@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { Animated, Dimensions, Image, Modal, Platform, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
+import { Animated, Dimensions, Image, Modal, Platform, RefreshControl, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
+import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getApiErrorMessage } from '../../../shared/api/apiClient';
+import { ListRowsSkeleton } from '../../../shared/components/ShimmerSkeleton';
 import { ProductReview } from '../data/productReviews';
 import { mapReviewRow, productDetailApi } from '../services/productDetailApi';
 
@@ -108,6 +110,7 @@ const ReviewsScreen = ({ navigation, route }: any) => {
   } | null>(product.summary ?? null);
   const [reviewsError, setReviewsError] = useState<string | null>(null);
   const [isLoadingReviews, setIsLoadingReviews] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
   const [selectedPhoto, setSelectedPhoto] = useState<string | null>(null);
   const headerEntrance = useRef(new Animated.Value(0)).current;
@@ -147,7 +150,10 @@ const ReviewsScreen = ({ navigation, route }: any) => {
         }
       })
       .finally(() => {
-        if (active) setIsLoadingReviews(false);
+        if (active) {
+          setIsLoadingReviews(false);
+          setRefreshing(false);
+        }
       });
     return () => {
       active = false;
@@ -234,21 +240,24 @@ const ReviewsScreen = ({ navigation, route }: any) => {
       <StatusBar barStyle="dark-content" />
 
       <Animated.View style={[styles.header, entranceStyle(headerEntrance)]}>
-        <TouchableOpacity
-          onPress={() => navigation.goBack()}
-          style={styles.backButton}
-          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-          accessibilityRole="button"
-          accessibilityLabel="Go back"
-        >
-          <Icon name="chevron-left" size={26} color="#1a1a1a" />
-        </TouchableOpacity>
+        <BackButton onPress={() => navigation.goBack()} />
         <LocalizedText style={styles.headerTitle}>Reviews</LocalizedText>
         <View style={styles.headerSpacer} />
       </Animated.View>
 
       <ScrollView
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              setRefreshing(true);
+              setRetryCount((c) => c + 1);
+            }}
+            colors={['#258B3E']}
+            tintColor="#258B3E"
+          />
+        }
         contentContainerStyle={[
           styles.scrollContent,
           { paddingBottom: insets.bottom + 24 },
@@ -302,17 +311,23 @@ const ReviewsScreen = ({ navigation, route }: any) => {
         <LocalizedText style={styles.listTitle}>Customer reviews</LocalizedText>
         {reviewsError ? (
           <View style={styles.loadErrorCard} accessibilityLiveRegion="polite">
+            <View style={styles.loadErrorIcon}>
+              <Icon name="alert-circle" size={22} color="#D64545" />
+            </View>
+            <LocalizedText style={styles.loadErrorTitle}>Unable to load reviews</LocalizedText>
             <LocalizedText style={styles.loadErrorText}>{reviewsError}</LocalizedText>
             <TouchableOpacity
               style={styles.retryButton}
               onPress={() => setRetryCount((count) => count + 1)}
+              activeOpacity={0.85}
               accessibilityRole="button"
             >
+              <Icon name="refresh-cw" size={14} color="#ffffff" />
               <LocalizedText style={styles.retryButtonText}>Try again</LocalizedText>
             </TouchableOpacity>
           </View>
         ) : isLoadingReviews ? (
-          <LocalizedText style={styles.emptyReviewsText}>Loading reviews...</LocalizedText>
+          <ListRowsSkeleton count={4} />
         ) : productReviews.length === 0 ? (
           <LocalizedText style={styles.emptyReviewsText}>No customer reviews yet.</LocalizedText>
         ) : (
@@ -469,21 +484,41 @@ const styles = StyleSheet.create({
   },
   loadErrorCard: {
     alignItems: 'center',
-    padding: 18,
-    borderRadius: 16,
-    backgroundColor: '#fef2f2',
+    padding: 22,
+    borderRadius: 20,
+    backgroundColor: '#FFFDFD',
+    borderWidth: 1,
+    borderColor: '#F3D8D8',
+  },
+  loadErrorIcon: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: '#FEF2F2',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  loadErrorTitle: {
+    color: '#1a1a1a',
+    fontSize: 15,
+    fontFamily: 'Poppins-SemiBold',
+    marginBottom: 4,
   },
   loadErrorText: {
-    color: '#991b1b',
+    color: '#68756b',
     fontSize: 13,
     lineHeight: 20,
     textAlign: 'center',
-    fontFamily: 'Poppins-Medium',
+    fontFamily: 'Poppins-Regular',
   },
   retryButton: {
-    marginTop: 12,
+    marginTop: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
     paddingHorizontal: 20,
-    paddingVertical: 9,
+    paddingVertical: 10,
     borderRadius: 12,
     backgroundColor: '#258B3E',
   },

@@ -268,7 +268,34 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
         return;
       }
 
-      // Synced backend cart flow
+      // Synced backend cart flow — apply optimistic update immediately so UI responds in 0ms
+      const snapshot = itemsRef.current;
+      setItems((current) => {
+        const next = [...current];
+        validProducts.forEach((product) => {
+          const existingIndex = next.findIndex((item) => item.productId === product.id);
+          if (existingIndex !== -1) {
+            next[existingIndex] = {
+              ...next[existingIndex],
+              quantity: Math.min(MAX_QTY_PER_ITEM, next[existingIndex].quantity + 1),
+            };
+          } else {
+            next.push({
+              key: product.id,
+              productId: product.id,
+              name: product.name,
+              size: product.size ?? '',
+              price: product.parsedPrice,
+              originalPrice: product.parsedOriginalPrice,
+              image: product.image,
+              quantity: 1,
+              vendorId: (product as ProductItem).store?.id,
+            });
+          }
+        });
+        return next;
+      });
+
       (async () => {
         beginSync();
         const seq = ++mutationSeq.current;
@@ -319,6 +346,9 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
         endSync();
 
         if (failed.length > 0) {
+          if (added.length === 0 && seq === mutationSeq.current) {
+            setItems(snapshot);
+          }
           const detail = lastError ? ` ${getApiErrorMessage(lastError)}` : '';
           if (added.length > 0) {
             showToast(
@@ -341,7 +371,7 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
           );
         } else {
           showToast(
-            validProducts.length === 1 ? 'Added to cart.' : 'Items added to cart.',
+            validProducts.length === 1 ? '1 item added to cart.' : 'Items added to cart.',
             'success',
           );
         }
@@ -356,6 +386,9 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
     },
     [addProducts],
   );
+
+  const qtyTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const qtySnapshotsRef = useRef<Record<string, CartItem[]>>({});
 
   const updateQuantity = useCallback(
     (id: string, delta: number) => {
@@ -383,7 +416,11 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
       }
       const nextQty = Math.max(0, requested);
 
-      // Optimistic local update
+      if (!qtySnapshotsRef.current[target.productId]) {
+        qtySnapshotsRef.current[target.productId] = snapshot;
+      }
+
+      // Instant optimistic local update
       setItems((current) =>
         current
           .map((item) => (item.key === target.key ? { ...item, quantity: nextQty } : item))
@@ -394,16 +431,24 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
         return;
       }
 
+      if (qtyTimersRef.current[target.productId]) {
+        clearTimeout(qtyTimersRef.current[target.productId]);
+      }
+
       const seq = ++mutationSeq.current;
-      (async () => {
+      qtyTimersRef.current[target.productId] = setTimeout(async () => {
+        const rollbackSnapshot = qtySnapshotsRef.current[target.productId] ?? snapshot;
+        delete qtySnapshotsRef.current[target.productId];
+        delete qtyTimersRef.current[target.productId];
         try {
           const updated =
             nextQty === 0
               ? await cartApi.removeItem(target.productId)
               : await cartApi.updateItem(target.productId, nextQty);
-          // A newer mutation is in flight; its response will carry the final state.
           if (seq === mutationSeq.current) {
-            applyCartView(updated);
+            setVendorId(updated.vendorId);
+            setStore(updated.store);
+            setServerPricing(updated.pricing);
           }
         } catch (error) {
           if (seq !== mutationSeq.current) {
@@ -411,13 +456,13 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
           }
           const refreshed = await refreshCart(undefined, false);
           if (!refreshed) {
-            setItems(snapshot);
+            setItems(rollbackSnapshot);
           }
           showToast(getApiErrorMessage(error, 'Unable to update item quantity.'), 'error');
         }
-      })();
+      }, 220);
     },
-    [applyCartView, isCustomer, refreshCart, showToast],
+    [isCustomer, refreshCart, showToast],
   );
 
   const removeProduct = useCallback(

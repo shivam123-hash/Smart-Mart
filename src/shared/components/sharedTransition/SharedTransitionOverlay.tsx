@@ -3,10 +3,12 @@ import LocalizedText from '../../i18n/LocalizedText';
 import { View, StyleSheet, Dimensions, Animated, Easing, Image, ScrollView, PanResponder, FlatList, Platform, BackHandler } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import TouchableOpacity from '../AnimatedTouchableOpacity';
+import BackButton from '../BackButton';
 import Icon from '@react-native-vector-icons/feather';
 import { useSharedTransition } from './SharedTransitionContext';
 import { getProductReviews } from '../../../features/catalog/data/productReviews';
 import { useCart } from '../../../features/cart/context/CartContext';
+import { useFeedback } from '../feedback/FeedbackProvider';
 import { useAuth } from '../../../features/auth/context/AuthContext';
 import { useWishlist } from '../../../features/catalog/context/WishlistContext';
 import {
@@ -132,7 +134,8 @@ export const SharedTransitionOverlay = ({
     null,
   );
   const [similarProducts, setSimilarProducts] = useState<any[]>([]);
-  const { addProduct, itemCount } = useCart();
+  const { items: cartItems, addProduct, updateQuantity, itemCount } = useCart();
+  const { showToast } = useFeedback();
   const { isAuthenticated } = useAuth();
   const { isFavorite: isProductFavorite, toggleFavorite } = useWishlist();
   const insets = useSafeAreaInsets();
@@ -140,6 +143,7 @@ export const SharedTransitionOverlay = ({
   const animProgress = useRef(new Animated.Value(0)).current;
   const contentProgress = useRef(new Animated.Value(0)).current;
   const bottomBarAnim = useRef(new Animated.Value(0)).current;
+  const qtyPopScale = useRef(new Animated.Value(1)).current;
   const dragY = useRef(new Animated.Value(0)).current;
   const backdropOpacity = useRef(new Animated.Value(0)).current;
 
@@ -433,6 +437,24 @@ export const SharedTransitionOverlay = ({
     return () => sub.remove();
   });
 
+  const currentItemId = displayItem?.id ?? activeItem?.id;
+  const cartEntry = cartItems.find(
+    (entry) => entry.productId === currentItemId || entry.key === currentItemId,
+  );
+  const cartQty = cartEntry?.quantity ?? 0;
+
+  useEffect(() => {
+    if (cartQty <= 0) return;
+    qtyPopScale.setValue(0.84);
+    Animated.spring(qtyPopScale, {
+      toValue: 1,
+      damping: 14,
+      stiffness: 280,
+      mass: 0.6,
+      useNativeDriver: true,
+    }).start();
+  }, [cartQty, qtyPopScale]);
+
   if (!visible || !isOverlayVisible || !activeItem || !sourceLayout) {
     return null;
   }
@@ -482,8 +504,15 @@ export const SharedTransitionOverlay = ({
   };
 
   const handleAddToCart = () => {
-    if (activeItem) {
-      addProduct(activeItem);
+    const target = displayItem ?? activeItem;
+    if (target) {
+      addProduct(target);
+    }
+  };
+  const handleBuyNow = () => {
+    const target = displayItem ?? activeItem;
+    if (target && cartQty === 0) {
+      addProduct(target);
     }
     onNavigateToCart();
   };
@@ -614,9 +643,7 @@ export const SharedTransitionOverlay = ({
           {...panResponder.panHandlers}
         >
           <View style={styles.header}>
-            <TouchableOpacity onPress={() => handleClose()} style={styles.headerIcon} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-              <Icon name="chevron-left" size={24} color="#1a1a1a" />
-            </TouchableOpacity>
+            <BackButton onPress={() => handleClose()} />
             <LocalizedText style={styles.headerTitle}>Item Details</LocalizedText>
             <TouchableOpacity
               style={styles.cartIconWrapper}
@@ -1091,18 +1118,46 @@ export const SharedTransitionOverlay = ({
             },
           ]}
         >
-          <TouchableOpacity
-            style={styles.addToCartBtn}
-            activeOpacity={0.85}
-            onPress={handleAddToCart}
-          >
-            <Icon name="shopping-bag" size={18} color="#258B3E" style={{ marginRight: 8 }} />
-            <LocalizedText style={styles.addToCartBtnText}>Add to Cart</LocalizedText>
-          </TouchableOpacity>
+          {cartQty > 0 && cartEntry ? (
+            <View style={styles.qtyStepperBox}>
+              <TouchableOpacity
+                style={styles.qtyStepperBtn}
+                activeOpacity={0.8}
+                onPress={() => updateQuantity(cartEntry.key, -1)}
+                accessibilityRole="button"
+                accessibilityLabel="Decrease quantity"
+              >
+                <Icon name="minus" size={16} color="#258B3E" />
+              </TouchableOpacity>
+              <Animated.View style={{ transform: [{ scale: qtyPopScale }] }}>
+                <LocalizedText style={styles.qtyStepperText} numberOfLines={1}>
+                  {cartQty} added
+                </LocalizedText>
+              </Animated.View>
+              <TouchableOpacity
+                style={styles.qtyStepperBtn}
+                activeOpacity={0.8}
+                onPress={() => updateQuantity(cartEntry.key, 1)}
+                accessibilityRole="button"
+                accessibilityLabel="Increase quantity"
+              >
+                <Icon name="plus" size={16} color="#258B3E" />
+              </TouchableOpacity>
+            </View>
+          ) : (
+            <TouchableOpacity
+              style={styles.addToCartBtn}
+              activeOpacity={0.85}
+              onPress={handleAddToCart}
+            >
+              <Icon name="shopping-bag" size={18} color="#258B3E" style={{ marginRight: 8 }} />
+              <LocalizedText style={styles.addToCartBtnText}>Add to Cart</LocalizedText>
+            </TouchableOpacity>
+          )}
           <TouchableOpacity
             style={styles.buyNowBtn}
             activeOpacity={0.85}
-            onPress={handleAddToCart}
+            onPress={handleBuyNow}
           >
             <LocalizedText style={styles.buyNowBtnText}>Buy Now</LocalizedText>
           </TouchableOpacity>
@@ -1152,8 +1207,6 @@ const styles = StyleSheet.create({
   headerIcon: {
     width: 44,
     height: 44,
-    borderRadius: 22,
-    backgroundColor: '#f6f8f7',
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -1451,6 +1504,32 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     marginRight: 12,
+  },
+  qtyStepperBox: {
+    flex: 1,
+    height: 50,
+    borderRadius: 16,
+    backgroundColor: '#EAF5ED',
+    borderWidth: 1.5,
+    borderColor: '#258B3E',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 8,
+    marginRight: 12,
+  },
+  qtyStepperBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: '#ffffff',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  qtyStepperText: {
+    fontSize: 13,
+    fontFamily: 'Poppins-SemiBold',
+    color: '#1A632C',
   },
   addToCartBtnText: {
     fontSize: 15,

@@ -7,6 +7,7 @@ import { AnimatedCardEntrance } from '../../shared/components/AnimatedCardEntran
 import { createBottomTabNavigator, BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import Icon from '@react-native-vector-icons/feather';
 import FloatingPillTabBar from './FloatingPillTabBar';
+import { useFocusCooldown } from '../../shared/hooks/useFocusCooldown';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import LogoutBottomSheet from '../../features/account/components/LogoutBottomSheet';
 import { useAuth } from '../../features/auth/context/AuthContext';
@@ -121,6 +122,7 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
   const [offers, setOffers] = useState<DeliveryOffer[]>([]);
   const [answeringOfferId, setAnsweringOfferId] = useState<string | null>(null);
   const [refreshingDashboard, setRefreshingDashboard] = useState(false);
+  const { shouldFetchOnFocus: shouldFetchDashboardOnFocus, markFetched: markDashboardFetched } = useFocusCooldown();
   const headerAnim = useRef(new Animated.Value(0)).current;
   const statusAnim = useRef(new Animated.Value(0)).current;
   const statsAnim = useRef(new Animated.Value(0)).current;
@@ -250,15 +252,20 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
         if (kycRes.status === 'fulfilled') {
           setKyc(kycRes.value);
         }
+        markDashboardFetched();
       });
     };
     loadDashboard();
-    const unsub = navigation?.addListener?.('focus', loadDashboard);
+    const unsub = navigation?.addListener?.('focus', () => {
+      if (shouldFetchDashboardOnFocus()) {
+        loadDashboard();
+      }
+    });
     return () => {
       mounted = false;
       if (typeof unsub === 'function') unsub();
     };
-  }, [isDelivery, navigation]);
+  }, [isDelivery, markDashboardFetched, navigation, shouldFetchDashboardOnFocus]);
 
   useEffect(() => {
     if (!isDelivery || !isOnline) return;
@@ -1160,71 +1167,84 @@ const DeliveriesScreen = ({ navigation }: { navigation: any }) => {
   const [filter, setFilter] = useState<DeliveryFilter>('All');
   const [orders, setOrders] = useState<DeliveryOrder[]>(isDelivery ? [] : DELIVERY_ORDERS);
   const [loadingOrders, setLoadingOrders] = useState(isDelivery);
+  const [refreshingDeliveries, setRefreshingDeliveries] = useState(false);
+  const { shouldFetchOnFocus: shouldFetchDeliveriesOnFocus, markFetched: markDeliveriesFetched } = useFocusCooldown();
   const [riderProfile, setRiderProfile] = useState<DeliveryRiderProfile | null>(null);
 
-  useEffect(() => {
+  const fetchDeliveries = React.useCallback(async () => {
     if (!isDelivery) {
       setOrders(DELIVERY_ORDERS);
       setRiderProfile(null);
       return;
     }
-    let mounted = true;
-    const loadDeliveries = () => {
-      Promise.allSettled([
-        deliveryApi.getProfile(),
-        deliveryApi.getActiveOrder(),
-        deliveryApi.getHistory(1, 20),
-      ]).then(([profileRes, activeRes, historyRes]) => {
-        if (!mounted) return;
-        if (profileRes.status === 'fulfilled') {
-          setRiderProfile(profileRes.value);
-        }
-        const list: DeliveryOrder[] = [];
-        if (activeRes.status === 'fulfilled' && activeRes.value) {
-          const a = activeRes.value;
-          list.push({
-            orderId: a.orderNo,
-            backendOrderId: a.orderId,
-            rawStatus: a.status,
-            customer: a.customerName || 'Customer',
-            customerPhone: a.customerPhone,
-            pickup: a.pickup?.address || a.pickup?.label || 'Store',
-            dropoff: a.drop?.address || a.drop?.label || 'Customer address',
-            distance: a.distanceKm != null ? `${a.distanceKm.toFixed(1)} km` : '—',
-            eta: a.etaMinutes != null ? `${a.etaMinutes} min` : '—',
-            earning: formatPaiseToRupees(a.payoutPaise),
-            items: a.items,
-            codAmountPaise: a.payment?.codAmountPaise ?? 0,
-            status: 'Active',
-            time: 'In progress',
-          } as DeliveryOrder);
-        }
-        if (historyRes.status === 'fulfilled') {
-          for (const h of historyRes.value.data || []) {
-            list.push({
-              orderId: h.orderNo,
-              customer: `${h.city} (${h.pincode})`,
-              pickup: 'Store pickup',
-              dropoff: `${h.city} - ${h.pincode}`,
-              distance: h.distanceKm != null ? `${h.distanceKm.toFixed(1)} km` : '—',
-              eta: h.status === 'delivered' ? 'Delivered' : h.status,
-              earning: formatPaiseToRupees(h.payoutPaise),
-              status: 'Completed',
-              time: h.deliveredAt ? new Date(h.deliveredAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Completed',
-            });
-          }
-        }
-        setOrders(list);
-        setLoadingOrders(false);
-      });
-    };
-    loadDeliveries();
-    const unsub = navigation?.addListener?.('focus', loadDeliveries);
+    const [profileRes, activeRes, historyRes] = await Promise.allSettled([
+      deliveryApi.getProfile(),
+      deliveryApi.getActiveOrder(),
+      deliveryApi.getHistory(1, 20),
+    ]);
+    if (profileRes.status === 'fulfilled') {
+      setRiderProfile(profileRes.value);
+    }
+    const list: DeliveryOrder[] = [];
+    if (activeRes.status === 'fulfilled' && activeRes.value) {
+      const a = activeRes.value;
+      list.push({
+        orderId: a.orderNo,
+        backendOrderId: a.orderId,
+        rawStatus: a.status,
+        customer: a.customerName || 'Customer',
+        customerPhone: a.customerPhone,
+        pickup: a.pickup?.address || a.pickup?.label || 'Store',
+        dropoff: a.drop?.address || a.drop?.label || 'Customer address',
+        distance: a.distanceKm != null ? `${a.distanceKm.toFixed(1)} km` : '—',
+        eta: a.etaMinutes != null ? `${a.etaMinutes} min` : '—',
+        earning: formatPaiseToRupees(a.payoutPaise),
+        items: a.items,
+        codAmountPaise: a.payment?.codAmountPaise ?? 0,
+        status: 'Active',
+        time: 'In progress',
+      } as DeliveryOrder);
+    }
+    if (historyRes.status === 'fulfilled') {
+      for (const h of historyRes.value.data || []) {
+        list.push({
+          orderId: h.orderNo,
+          customer: `${h.city} (${h.pincode})`,
+          pickup: 'Store pickup',
+          dropoff: `${h.city} - ${h.pincode}`,
+          distance: h.distanceKm != null ? `${h.distanceKm.toFixed(1)} km` : '—',
+          eta: h.status === 'delivered' ? 'Delivered' : h.status,
+          earning: formatPaiseToRupees(h.payoutPaise),
+          status: 'Completed',
+          time: h.deliveredAt ? new Date(h.deliveredAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Completed',
+        });
+      }
+    }
+    setOrders(list);
+    setLoadingOrders(false);
+    markDeliveriesFetched();
+  }, [isDelivery, markDeliveriesFetched]);
+
+  useEffect(() => {
+    fetchDeliveries();
+    const unsub = navigation?.addListener?.('focus', () => {
+      if (shouldFetchDeliveriesOnFocus()) {
+        fetchDeliveries();
+      }
+    });
     return () => {
-      mounted = false;
       if (typeof unsub === 'function') unsub();
     };
-  }, [isDelivery, navigation]);
+  }, [fetchDeliveries, navigation, shouldFetchDeliveriesOnFocus]);
+
+  const handleRefreshDeliveries = async () => {
+    setRefreshingDeliveries(true);
+    try {
+      await fetchDeliveries();
+    } finally {
+      setRefreshingDeliveries(false);
+    }
+  };
 
   const completedCount = orders.filter((o) => o.status === 'Completed').length;
   const activeCount = orders.filter((o) => o.status === 'Active').length;
@@ -1246,6 +1266,14 @@ const DeliveriesScreen = ({ navigation }: { navigation: any }) => {
       <ScrollView
         contentContainerStyle={styles.deliveriesContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshingDeliveries}
+            onRefresh={handleRefreshDeliveries}
+            colors={['#258B3E']}
+            tintColor="#258B3E"
+          />
+        }
       >
         <View style={styles.deliveriesHeader}>
           <LocalizedText style={styles.eyebrow}>YOUR WORK</LocalizedText>
@@ -1406,6 +1434,23 @@ const DeliveryProfileScreen = ({ navigation }: { navigation: any }) => {
   const { showToast } = useFeedback();
   const [showLogout, setShowLogout] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [refreshingProfile, setRefreshingProfile] = useState(false);
+  const hasFetchedProfileRef = useRef(false);
+
+  const handleRefreshProfile = async () => {
+    setRefreshingProfile(true);
+    try {
+      const profile = await profileApi.getProfile();
+      await refreshProfile(profile);
+    } catch (error) {
+      showToast(
+        getApiErrorMessage(error, 'Could not refresh your profile.'),
+        'error',
+      );
+    } finally {
+      setRefreshingProfile(false);
+    }
+  };
   const headerAnim = useRef(new Animated.Value(0)).current;
   const profileAnim = useRef(new Animated.Value(0)).current;
   const optionAnims = useRef(
@@ -1415,27 +1460,28 @@ const DeliveryProfileScreen = ({ navigation }: { navigation: any }) => {
     DELIVERY_PROFILE_OPTIONS.map(() => new Animated.Value(1)),
   ).current;
 
-  useFocusEffect(
-    useCallback(() => {
-      let active = true;
-      profileApi
-        .getProfile()
-        .then((profile) => {
-          if (active) void refreshProfile(profile);
-        })
-        .catch((error) => {
-          if (active) {
-            showToast(
-              getApiErrorMessage(error, 'Could not refresh your profile.'),
-              'error',
-            );
-          }
-        });
-      return () => {
-        active = false;
-      };
-    }, [refreshProfile, showToast]),
-  );
+  useEffect(() => {
+    if (hasFetchedProfileRef.current) return;
+    hasFetchedProfileRef.current = true;
+    let active = true;
+    profileApi
+      .getProfile()
+      .then((profile) => {
+        if (active) void refreshProfile(profile);
+      })
+      .catch((error) => {
+        if (active) {
+          hasFetchedProfileRef.current = false;
+          showToast(
+            getApiErrorMessage(error, 'Could not refresh your profile.'),
+            'error',
+          );
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [refreshProfile, showToast]);
 
   useEffect(() => {
     const entrance = Animated.stagger(80, [
@@ -1496,6 +1542,14 @@ const DeliveryProfileScreen = ({ navigation }: { navigation: any }) => {
       <StatusBar barStyle="dark-content" />
       <ScrollView
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshingProfile}
+            onRefresh={handleRefreshProfile}
+            colors={['#258B3E']}
+            tintColor="#258B3E"
+          />
+        }
         contentContainerStyle={styles.profileContent}
       >
         <Animated.View

@@ -40,14 +40,31 @@ export const SharedProductCard: React.FC<SharedProductCardProps> = ({
 }) => {
   const cardRef = useRef<any>(null);
   const { openProduct } = useSharedTransition();
-  const { addProduct } = useCart();
+  const { items: cartItems, addProduct, updateQuantity } = useCart();
   const { isFavorite, toggleFavorite } = useWishlist();
+  const cartEntry = cartItems.find(
+    (entry) => entry.productId === item.id || entry.key === item.id,
+  );
+  const cartQty = cartEntry?.quantity ?? 0;
   const favorited = isFavorite(item.id);
   const resolvedImage = resolveMediaUrl(item.image) || FALLBACK_IMAGE;
   const [imageUri, setImageUri] = useState(resolvedImage);
   const [justAdded, setJustAdded] = useState(false);
   const heartScale = useRef(new Animated.Value(1)).current;
   const addScale = useRef(new Animated.Value(1)).current;
+  const qtyPopScale = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    if (cartQty <= 0) return;
+    qtyPopScale.setValue(0.78);
+    Animated.spring(qtyPopScale, {
+      toValue: 1,
+      damping: 14,
+      stiffness: 280,
+      mass: 0.6,
+      useNativeDriver: true,
+    }).start();
+  }, [cartQty, qtyPopScale]);
 
   useEffect(() => {
     setImageUri(resolvedImage);
@@ -171,15 +188,41 @@ export const SharedProductCard: React.FC<SharedProductCardProps> = ({
             ) : null}
           </View>
           <Animated.View style={{ transform: [{ scale: addScale }] }}>
-            <TouchableOpacity
-              style={[styles.addButton, justAdded && styles.addButtonDone]}
-              onPress={handleAddPress}
-              activeOpacity={0.8}
-            >
-              <LocalizedText style={styles.addButtonText}>
-                {justAdded ? 'Added' : 'Add'}
-              </LocalizedText>
-            </TouchableOpacity>
+            {cartQty > 0 && cartEntry ? (
+              <View style={styles.stepperContainer}>
+                <TouchableOpacity
+                  style={styles.stepperBtn}
+                  onPress={() => updateQuantity(cartEntry.key, -1)}
+                  activeOpacity={0.75}
+                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 2 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Decrease ${item.name} quantity`}
+                >
+                  <Icon name="minus" size={13} color="#ffffff" />
+                </TouchableOpacity>
+                <Animated.View style={{ transform: [{ scale: qtyPopScale }] }}>
+                  <LocalizedText style={styles.stepperQty}>{String(cartQty)}</LocalizedText>
+                </Animated.View>
+                <TouchableOpacity
+                  style={styles.stepperBtn}
+                  onPress={() => updateQuantity(cartEntry.key, 1)}
+                  activeOpacity={0.75}
+                  hitSlop={{ top: 6, bottom: 6, left: 2, right: 6 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Increase ${item.name} quantity`}
+                >
+                  <Icon name="plus" size={13} color="#ffffff" />
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <TouchableOpacity
+                style={[styles.addButton, justAdded && styles.addButtonDone]}
+                onPress={handleAddPress}
+                activeOpacity={0.8}
+              >
+                <LocalizedText style={styles.addButtonText}>Add</LocalizedText>
+              </TouchableOpacity>
+            )}
           </Animated.View>
         </View>
       </TouchableOpacity>
@@ -273,6 +316,29 @@ const styles = StyleSheet.create({
     color: '#ffffff',
     fontSize: 12,
     fontFamily: 'Poppins-Medium',
+  },
+  stepperContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#258B3E',
+    borderRadius: 8,
+    height: 30,
+    minWidth: 74,
+    paddingHorizontal: 4,
+  },
+  stepperBtn: {
+    width: 22,
+    height: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepperQty: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontFamily: 'Poppins-SemiBold',
+    paddingHorizontal: 4,
+    includeFontPadding: false,
   },
 });
 
