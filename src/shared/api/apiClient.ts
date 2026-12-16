@@ -149,6 +149,7 @@ interface RequestOptions extends Omit<RequestInit, 'body' | 'headers'> {
   headers?: Record<string, string>;
   anonymous?: boolean;
   timeoutMs?: number;
+  silentStatuses?: number[];
   _retried?: boolean;
 }
 
@@ -289,7 +290,9 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   }
 
   if (response.status === 401 && !anonymous && !_retried) {
-    const error = await parseErrorResponse(response.clone());
+    const error = await parseErrorResponse(
+      typeof response.clone === 'function' ? response.clone() : response,
+    );
     logApiResponse(method, path, response.status, {
       message: error.message,
       code: error.code,
@@ -303,11 +306,13 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
 
   if (!response.ok) {
     const error = await parseErrorResponse(response);
-    logApiResponse(method, path, response.status, {
-      message: error.message,
-      code: error.code,
-      details: error.details,
-    });
+    if (!options.silentStatuses?.includes(response.status)) {
+      logApiResponse(method, path, response.status, {
+        message: error.message,
+        code: error.code,
+        details: error.details,
+      });
+    }
     throw error;
   }
 

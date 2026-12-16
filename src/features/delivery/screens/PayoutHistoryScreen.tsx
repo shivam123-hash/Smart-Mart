@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { Animated, Easing, RefreshControl, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
+import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
+import { Animated, Easing, KeyboardAvoidingView, Modal, Platform, RefreshControl, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
+import RazorpayCheckout from 'react-native-razorpay';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
@@ -28,6 +30,53 @@ const PayoutHistoryScreen = ({ navigation }: { navigation: any }) => {
 
   const [refreshing, setRefreshing] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [showTopupModal, setShowTopupModal] = useState(false);
+  const [topupRupees, setTopupRupees] = useState('250');
+  const [toppingUp, setToppingUp] = useState(false);
+
+  const handleWalletTopup = async () => {
+    const numericRupees = Number(topupRupees.trim());
+    if (!Number.isFinite(numericRupees) || numericRupees < 10 || numericRupees > 10000) {
+      showToast('Enter an amount between ₹10 and ₹10,000.', 'info');
+      return;
+    }
+    const amountPaise = Math.round(numericRupees * 100);
+    setToppingUp(true);
+    try {
+      const topup = await deliveryApi.createWalletTopup(amountPaise);
+      if (!topup.gatewayOrder) {
+        showToast('Online top-up gateway is not configured on the server yet.', 'info');
+        setShowTopupModal(false);
+        return;
+      }
+      const payment = await RazorpayCheckout.open({
+        key: topup.gatewayOrder.keyId,
+        amount: String(topup.gatewayOrder.amount),
+        currency: topup.gatewayOrder.currency,
+        name: 'SmartMartKart',
+        description: 'Rider Wallet Top-up',
+        order_id: topup.gatewayOrder.providerOrderId,
+        prefill: {
+          name: user?.name || '',
+          contact: user?.phone || '',
+          email: user?.email || '',
+        },
+        theme: { color: '#258B3E' },
+      });
+      await deliveryApi.verifyWalletTopup(topup.topupId, {
+        providerOrderId: payment.razorpay_order_id || topup.gatewayOrder.providerOrderId,
+        providerPaymentId: payment.razorpay_payment_id,
+        signature: payment.razorpay_signature || '',
+      });
+      showToast('Wallet topped up successfully!', 'success');
+      setShowTopupModal(false);
+      setReloadNonce((n) => n + 1);
+    } catch (error) {
+      showToast(getApiErrorMessage(error, 'Wallet top-up could not be completed.'), 'error');
+    } finally {
+      setToppingUp(false);
+    }
+  };
 
   useEffect(() => {
     if (!isDelivery) return;
@@ -212,6 +261,14 @@ const PayoutHistoryScreen = ({ navigation }: { navigation: any }) => {
             </View>
             <Icon name="check-circle" size={17} color="#258B3E" />
           </View>
+          <TouchableOpacity
+            style={styles.topupButton}
+            activeOpacity={0.85}
+            onPress={() => setShowTopupModal(true)}
+          >
+            <Icon name="plus-circle" size={16} color="#ffffff" />
+            <LocalizedText style={styles.topupButtonText}>Top up wallet</LocalizedText>
+          </TouchableOpacity>
         </Animated.View>
 
         <View style={styles.historyHeading}>
@@ -282,6 +339,66 @@ const PayoutHistoryScreen = ({ navigation }: { navigation: any }) => {
         )}
 
       </ScrollView>
+
+      <Modal
+        transparent
+        visible={showTopupModal}
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => setShowTopupModal(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+          <View style={styles.modalCard}>
+            <LocalizedText style={styles.modalTitle}>Top up rider wallet</LocalizedText>
+            <LocalizedText style={styles.modalSubtitle}>
+              Enter an amount between ₹10 and ₹10,000.
+            </LocalizedText>
+            <View style={styles.presetRow}>
+              {['100', '250', '500', '1000'].map((amt) => (
+                <TouchableOpacity
+                  key={amt}
+                  style={[styles.presetChip, topupRupees === amt && styles.presetChipActive]}
+                  onPress={() => setTopupRupees(amt)}
+                >
+                  <LocalizedText
+                    style={[styles.presetText, topupRupees === amt && styles.presetTextActive]}
+                  >
+                    ₹{amt}
+                  </LocalizedText>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <LocalizedTextInput
+              style={styles.topupInput}
+              keyboardType="number-pad"
+              value={topupRupees}
+              onChangeText={setTopupRupees}
+              placeholder="Amount in ₹"
+              placeholderTextColor="#9ca3af"
+            />
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={styles.modalCancelBtn}
+                onPress={() => setShowTopupModal(false)}
+              >
+                <LocalizedText style={styles.modalCancelText}>Cancel</LocalizedText>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.modalConfirmBtn}
+                disabled={toppingUp}
+                onPress={handleWalletTopup}
+              >
+                <LocalizedText style={styles.modalConfirmText}>
+                  {toppingUp ? 'Processing...' : 'Proceed'}
+                </LocalizedText>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </SafeAreaView>
   );
 };
@@ -365,6 +482,108 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   bankRow: { alignItems: 'center', flexDirection: 'row', width: '100%' },
+  topupButton: {
+    marginTop: 14,
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 11,
+    borderRadius: 13,
+    backgroundColor: '#258B3E',
+  },
+  topupButtonText: {
+    color: '#ffffff',
+    fontFamily: 'Poppins-SemiBold',
+    fontSize: 13,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    backgroundColor: '#ffffff',
+    borderRadius: 20,
+    padding: 20,
+  },
+  modalTitle: {
+    fontSize: 17,
+    fontFamily: 'Poppins-Bold',
+    color: '#1a1a1a',
+  },
+  modalSubtitle: {
+    fontSize: 12,
+    fontFamily: 'Poppins-Regular',
+    color: '#6b7280',
+    marginTop: 4,
+  },
+  presetRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 14,
+  },
+  presetChip: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#dfe4e1',
+    alignItems: 'center',
+  },
+  presetChipActive: {
+    borderColor: '#258B3E',
+    backgroundColor: '#e8f6ec',
+  },
+  presetText: {
+    fontSize: 12,
+    fontFamily: 'Poppins-SemiBold',
+    color: '#4a4a4a',
+  },
+  presetTextActive: {
+    color: '#258B3E',
+  },
+  topupInput: {
+    marginTop: 12,
+    borderWidth: 1,
+    borderColor: '#dfe4e1',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    fontSize: 15,
+    fontFamily: 'Poppins-SemiBold',
+    color: '#1a1a1a',
+  },
+  modalActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 16,
+  },
+  modalCancelBtn: {
+    flex: 1,
+    paddingVertical: 11,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#dfe4e1',
+    alignItems: 'center',
+  },
+  modalCancelText: {
+    color: '#4a4a4a',
+    fontFamily: 'Poppins-SemiBold',
+  },
+  modalConfirmBtn: {
+    flex: 1,
+    paddingVertical: 11,
+    borderRadius: 12,
+    backgroundColor: '#258B3E',
+    alignItems: 'center',
+  },
+  modalConfirmText: {
+    color: '#ffffff',
+    fontFamily: 'Poppins-Bold',
+  },
   bankIcon: {
     alignItems: 'center',
     backgroundColor: '#eaf1fa',

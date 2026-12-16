@@ -8,7 +8,7 @@ import { authApi } from './authApi';
 
 function mockJsonResponse(status: number, body?: unknown, contentType = 'application/json') {
   const text = body === undefined ? '' : JSON.stringify(body);
-  return {
+  const res = {
     ok: status >= 200 && status < 300,
     status,
     headers: {
@@ -16,7 +16,9 @@ function mockJsonResponse(status: number, body?: unknown, contentType = 'applica
     },
     json: async () => body,
     text: async () => text,
-  } as unknown as Response;
+    clone: () => res,
+  };
+  return res as unknown as Response;
 }
 
 describe('authApi & apiClient', () => {

@@ -1,14 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { Animated, Dimensions, Image, Modal, Platform, RefreshControl, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
+import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
+import { Animated, Dimensions, Image, KeyboardAvoidingView, Modal, Platform, RefreshControl, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getApiErrorMessage } from '../../../shared/api/apiClient';
 import { ListRowsSkeleton } from '../../../shared/components/ShimmerSkeleton';
+import { useAuth } from '../../auth/context/AuthContext';
+import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
 import { ProductReview } from '../data/productReviews';
-import { mapReviewRow, productDetailApi } from '../services/productDetailApi';
+import {
+  mapReviewRow,
+  MyProductReviewState,
+  productDetailApi,
+} from '../services/productDetailApi';
 
 const { width } = Dimensions.get('window');
 
@@ -100,19 +107,28 @@ const ReviewCard = ({
 
 const ReviewsScreen = ({ navigation, route }: any) => {
   const insets = useSafeAreaInsets();
+  const { isAuthenticated } = useAuth();
+  const { showToast } = useFeedback();
   const product = route?.params?.item ?? {};
   const productName = product.name ?? 'Product';
   const reviewType = route?.params?.reviewType === 'store' ? 'store' : 'product';
-  const [productReviews, setProductReviews] = useState<ProductReview[]>([]);
+  const preloadedReviews: ProductReview[] | null =
+    reviewType === 'store' && Array.isArray(product?.reviews) ? product.reviews : null;
+  const [productReviews, setProductReviews] = useState<ProductReview[]>(preloadedReviews ?? []);
   const [reviewSummary, setReviewSummary] = useState<{
     average: number;
     count: number;
   } | null>(product.summary ?? null);
   const [reviewsError, setReviewsError] = useState<string | null>(null);
-  const [isLoadingReviews, setIsLoadingReviews] = useState(true);
+  const [isLoadingReviews, setIsLoadingReviews] = useState(!preloadedReviews);
   const [refreshing, setRefreshing] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
   const [selectedPhoto, setSelectedPhoto] = useState<string | null>(null);
+  const [myReviewState, setMyReviewState] = useState<MyProductReviewState | null>(null);
+  const [showWriteModal, setShowWriteModal] = useState(false);
+  const [draftRating, setDraftRating] = useState(5);
+  const [draftComment, setDraftComment] = useState('');
+  const [submittingReview, setSubmittingReview] = useState(false);
   const headerEntrance = useRef(new Animated.Value(0)).current;
   const summaryEntrance = useRef(new Animated.Value(0)).current;
   const reviewEntrances = useRef(
@@ -126,6 +142,13 @@ const ReviewsScreen = ({ navigation, route }: any) => {
       setIsLoadingReviews(false);
       return;
     }
+    if (retryCount === 0 && reviewType === 'store' && Array.isArray(product?.reviews)) {
+      setProductReviews(product.reviews);
+      setReviewSummary(product.summary ?? null);
+      setIsLoadingReviews(false);
+      setRefreshing(false);
+      return;
+    }
     let active = true;
     setProductReviews([]);
     setReviewSummary(product.summary ?? null);
@@ -135,6 +158,18 @@ const ReviewsScreen = ({ navigation, route }: any) => {
       reviewType === 'store'
         ? productDetailApi.getStoreReviews(product.id, 50)
         : productDetailApi.getProductReviews(product.id, 50);
+    if (reviewType === 'product' && isAuthenticated) {
+      productDetailApi
+        .getMyReview(product.id)
+        .then((mine) => {
+          if (active) setMyReviewState(mine);
+        })
+        .catch(() => {
+          if (active) setMyReviewState(null);
+        });
+    } else {
+      setMyReviewState(null);
+    }
     request
       .then((page) => {
         if (!active) {
@@ -158,7 +193,41 @@ const ReviewsScreen = ({ navigation, route }: any) => {
     return () => {
       active = false;
     };
-  }, [product?.id, product?.summary, reviewType, retryCount]);
+  }, [product?.id, product?.summary, reviewType, retryCount, isAuthenticated]);
+
+  const openWriteReviewModal = () => {
+    setDraftRating(myReviewState?.review?.rating || 5);
+    setDraftComment(myReviewState?.review?.comment || '');
+    setShowWriteModal(true);
+  };
+
+  const handleSubmitReview = async () => {
+    if (!product?.id || submittingReview) return;
+    setSubmittingReview(true);
+    try {
+      const commentValue = draftComment.trim();
+      const payload = {
+        rating: draftRating,
+        ...(commentValue ? { comment: commentValue } : {}),
+      };
+      if (myReviewState?.review) {
+        await productDetailApi.updateMyReview(product.id, {
+          rating: draftRating,
+          comment: commentValue || null,
+        });
+        showToast('Your review was updated.', 'success');
+      } else {
+        await productDetailApi.createReview(product.id, payload);
+        showToast('Thanks for sharing your review!', 'success');
+      }
+      setShowWriteModal(false);
+      setRetryCount((c) => c + 1);
+    } catch (error) {
+      showToast(getApiErrorMessage(error, 'Could not save your review.'), 'error');
+    } finally {
+      setSubmittingReview(false);
+    }
+  };
 
   useEffect(() => {
     const entrance = Animated.stagger(75, [
@@ -308,7 +377,26 @@ const ReviewsScreen = ({ navigation, route }: any) => {
           </View>
         </Animated.View>
 
-        <LocalizedText style={styles.listTitle}>Customer reviews</LocalizedText>
+        <View style={styles.listHeaderRow}>
+          <LocalizedText style={styles.listTitle}>Customer reviews</LocalizedText>
+          {reviewType === 'product' &&
+          (myReviewState?.canReview || myReviewState?.review) ? (
+            <TouchableOpacity
+              style={styles.writeReviewBtn}
+              onPress={openWriteReviewModal}
+              activeOpacity={0.85}
+            >
+              <Icon
+                name={myReviewState.review ? 'edit-2' : 'star'}
+                size={13}
+                color="#258B3E"
+              />
+              <LocalizedText style={styles.writeReviewText}>
+                {myReviewState.review ? 'Edit review' : 'Write review'}
+              </LocalizedText>
+            </TouchableOpacity>
+          ) : null}
+        </View>
         {reviewsError ? (
           <View style={styles.loadErrorCard} accessibilityLiveRegion="polite">
             <View style={styles.loadErrorIcon}>
@@ -368,6 +456,67 @@ const ReviewsScreen = ({ navigation, route }: any) => {
             />
           )}
         </View>
+      </Modal>
+
+      <Modal
+        visible={showWriteModal}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => setShowWriteModal(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.writeModalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+          <View style={styles.writeModalCard}>
+            <LocalizedText style={styles.writeModalTitle}>
+              {myReviewState?.review ? 'Edit your review' : 'Rate this product'}
+            </LocalizedText>
+            <View style={styles.writeStarsRow}>
+              {[1, 2, 3, 4, 5].map((star) => (
+                <TouchableOpacity
+                  key={star}
+                  onPress={() => setDraftRating(star)}
+                  style={{ padding: 6 }}
+                >
+                  <Icon
+                    name="star"
+                    size={28}
+                    color={star <= draftRating ? '#f3a72f' : '#dfe4e1'}
+                  />
+                </TouchableOpacity>
+              ))}
+            </View>
+            <LocalizedTextInput
+              style={styles.writeCommentInput}
+              multiline
+              numberOfLines={4}
+              maxLength={600}
+              placeholder="Share what you liked or didn't like (optional)"
+              placeholderTextColor="#9ca3af"
+              value={draftComment}
+              onChangeText={setDraftComment}
+            />
+            <View style={styles.writeModalActions}>
+              <TouchableOpacity
+                style={styles.writeCancelBtn}
+                onPress={() => setShowWriteModal(false)}
+              >
+                <LocalizedText style={styles.writeCancelText}>Cancel</LocalizedText>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.writeSubmitBtn}
+                disabled={submittingReview}
+                onPress={handleSubmitReview}
+              >
+                <LocalizedText style={styles.writeSubmitText}>
+                  {submittingReview ? 'Saving...' : 'Submit'}
+                </LocalizedText>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );
@@ -476,11 +625,90 @@ const styles = StyleSheet.create({
     borderRadius: 4,
     backgroundColor: '#258B3E',
   },
+  listHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
   listTitle: {
     fontSize: 18,
     fontFamily: 'Poppins-Bold',
     color: '#1a1a1a',
-    marginBottom: 12,
+  },
+  writeReviewBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 12,
+    backgroundColor: '#e8f6ec',
+  },
+  writeReviewText: {
+    fontSize: 12,
+    fontFamily: 'Poppins-SemiBold',
+    color: '#258B3E',
+  },
+  writeModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  writeModalCard: {
+    backgroundColor: '#ffffff',
+    borderRadius: 20,
+    padding: 20,
+  },
+  writeModalTitle: {
+    fontSize: 17,
+    fontFamily: 'Poppins-Bold',
+    color: '#1a1a1a',
+  },
+  writeStarsRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    marginVertical: 14,
+  },
+  writeCommentInput: {
+    borderWidth: 1,
+    borderColor: '#dfe4e1',
+    borderRadius: 12,
+    padding: 12,
+    minHeight: 88,
+    textAlignVertical: 'top',
+    fontSize: 13,
+    fontFamily: 'Poppins-Regular',
+    color: '#1a1a1a',
+  },
+  writeModalActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 16,
+  },
+  writeCancelBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#dfe4e1',
+    alignItems: 'center',
+  },
+  writeCancelText: {
+    color: '#4a4a4a',
+    fontFamily: 'Poppins-SemiBold',
+  },
+  writeSubmitBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 12,
+    backgroundColor: '#258B3E',
+    alignItems: 'center',
+  },
+  writeSubmitText: {
+    color: '#ffffff',
+    fontFamily: 'Poppins-Bold',
   },
   loadErrorCard: {
     alignItems: 'center',

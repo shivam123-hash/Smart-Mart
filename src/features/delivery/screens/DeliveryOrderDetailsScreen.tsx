@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
-import { Animated, Easing, KeyboardAvoidingView, Linking, Modal, Platform, RefreshControl, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
+import { Animated, Easing, Image, KeyboardAvoidingView, Linking, Modal, Platform, RefreshControl, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
+import { launchImageLibrary } from 'react-native-image-picker';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
@@ -84,6 +85,7 @@ const DeliveryOrderDetailsScreen = ({
   const [updatingStage, setUpdatingStage] = useState(false);
   const [showOtpModal, setShowOtpModal] = useState(false);
   const [deliveryOtp, setDeliveryOtp] = useState('');
+  const [proofPhoto, setProofPhoto] = useState<{ uri: string; type: string; fileSize: number } | null>(null);
   const headerAnim = useRef(new Animated.Value(0)).current;
   const summaryAnim = useRef(new Animated.Value(0)).current;
   const routeAnim = useRef(new Animated.Value(0)).current;
@@ -202,6 +204,7 @@ const DeliveryOrderDetailsScreen = ({
 
     if (currentStage === 2) {
       setDeliveryOtp('');
+      setProofPhoto(null);
       setShowOtpModal(true);
       return;
     }
@@ -222,6 +225,25 @@ const DeliveryOrderDetailsScreen = ({
     }
   };
 
+  const pickProofPhoto = async () => {
+    try {
+      const result = await launchImageLibrary({
+        mediaType: 'photo',
+        quality: 0.8,
+        selectionLimit: 1,
+      });
+      const asset = result.assets?.[0];
+      if (!asset?.uri) return;
+      setProofPhoto({
+        uri: asset.uri,
+        type: asset.type || 'image/jpeg',
+        fileSize: asset.fileSize || 500_000,
+      });
+    } catch {
+      showToast('Could not open photo library', 'error');
+    }
+  };
+
   const submitDeliveryOtp = async () => {
     const backendId = order?.backendOrderId;
     const trimmed = deliveryOtp.trim();
@@ -231,8 +253,36 @@ const DeliveryOrderDetailsScreen = ({
     }
     setUpdatingStage(true);
     try {
-      const updated = await deliveryApi.deliverOrder(backendId, trimmed);
+      let photoUrl: string | undefined;
+      if (proofPhoto) {
+        try {
+          const presigned = await deliveryApi.presignProofPhoto(
+            backendId,
+            proofPhoto.type,
+            proofPhoto.fileSize,
+          );
+          const blobResponse = await fetch(proofPhoto.uri);
+          if (blobResponse.ok) {
+            const putRes = await fetch(presigned.uploadUrl, {
+              method: 'PUT',
+              headers: { 'Content-Type': proofPhoto.type },
+              body: await blobResponse.blob(),
+            });
+            if (putRes.ok) {
+              photoUrl = presigned.publicUrl;
+            }
+          }
+        } catch (uploadErr) {
+          if (uploadErr instanceof ApiError && uploadErr.status === 503) {
+            showToast('Proof photo storage unavailable; completing OTP delivery.', 'info');
+          } else {
+            throw uploadErr;
+          }
+        }
+      }
+      const updated = await deliveryApi.deliverOrder(backendId, trimmed, photoUrl);
       setShowOtpModal(false);
+      setProofPhoto(null);
       setCurrentStage(stageFromRawStatus(updated.status, 'Completed'));
       showToast('Order marked as delivered!', 'success');
     } catch (error) {
@@ -793,6 +843,35 @@ const DeliveryOrderDetailsScreen = ({
               value={deliveryOtp}
               onChangeText={setDeliveryOtp}
             />
+            <TouchableOpacity
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 8,
+                marginTop: 12,
+                paddingVertical: 10,
+                paddingHorizontal: 12,
+                borderRadius: 12,
+                backgroundColor: '#f3f7f3',
+                borderWidth: 1,
+                borderColor: '#d7e7da',
+              }}
+              onPress={pickProofPhoto}
+              activeOpacity={0.85}
+            >
+              <Icon name="camera" size={16} color="#258B3E" />
+              <LocalizedText style={{ color: '#258B3E', fontSize: 12, fontWeight: '600' }}>
+                {proofPhoto ? 'Change handover photo' : 'Attach handover photo (optional)'}
+              </LocalizedText>
+            </TouchableOpacity>
+            {proofPhoto ? (
+              <Image
+                source={{ uri: proofPhoto.uri }}
+                style={{ width: '100%', height: 90, borderRadius: 10, marginTop: 8 }}
+                resizeMode="cover"
+              />
+            ) : null}
             <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
               <TouchableOpacity
                 style={{

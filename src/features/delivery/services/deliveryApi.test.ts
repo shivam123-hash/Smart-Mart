@@ -212,4 +212,58 @@ describe('deliveryApi', () => {
     );
     expect(filtered.map((o) => o.id)).toEqual(['1', '2']);
   });
+
+  it('presigns proof photo and creates/verifies wallet top-ups', async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(
+        mockJsonResponse(201, {
+          uploadUrl: 'https://s3.example.com/presigned',
+          publicUrl: 'https://cdn.example.com/proof.jpg',
+          expiresInSeconds: 300,
+        }),
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse(201, {
+          topupId: 'top-1',
+          amountPaise: 25000,
+          gatewayOrder: {
+            providerOrderId: 'order_rzp_1',
+            amount: 25000,
+            currency: 'INR',
+            keyId: 'rzp_test_1',
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse(200, {
+          status: 'paid',
+          balancePaise: 50000,
+        }),
+      );
+    globalThis.fetch = fetchMock;
+
+    const presign = await deliveryApi.presignProofPhoto('o1', 'image/jpeg', 120000);
+    expect(presign.publicUrl).toBe('https://cdn.example.com/proof.jpg');
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'http://49.13.70.253:9988/api/v1/delivery/orders/o1/proof-photo',
+    );
+
+    const topup = await deliveryApi.createWalletTopup(25000);
+    expect(topup.topupId).toBe('top-1');
+    expect(fetchMock.mock.calls[1][1]).toMatchObject({
+      method: 'POST',
+      body: JSON.stringify({ amountPaise: 25000 }),
+    });
+
+    const verified = await deliveryApi.verifyWalletTopup('top-1', {
+      providerOrderId: 'order_rzp_1',
+      providerPaymentId: 'pay_rzp_1',
+      signature: 'sig_1',
+    });
+    expect(verified.balancePaise).toBe(50000);
+    expect(fetchMock.mock.calls[2][0]).toBe(
+      'http://49.13.70.253:9988/api/v1/delivery/wallet/topup/top-1/verify',
+    );
+  });
 });

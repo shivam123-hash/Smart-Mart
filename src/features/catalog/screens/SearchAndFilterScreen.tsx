@@ -20,7 +20,7 @@ const CARD_WIDTH = (width - HORIZONTAL_PADDING * 2 - CARD_GAP) / 2;
 const ALL_PRODUCTS: any[] = [];
 
 const INITIAL_RECENT_SEARCHES = ['Milk', 'Apples', 'Atta', 'Detergent', 'Bread'];
-const POPULAR_SEARCHES = ['Fresh Fruits', 'Dairy', 'Rice & Dal', 'Snacks', 'Oil', 'Tea'];
+const FALLBACK_POPULAR_SEARCHES = ['Fresh Fruits', 'Dairy', 'Rice & Dal', 'Snacks', 'Oil', 'Tea'];
 
 const FILTER_CATEGORIES = ['All', 'Fruits', 'Vegetables', 'Dairy', 'Bakery', 'Beverages', 'Snacks', 'Staples', 'Frozen', 'Electronics'];
 const PRICE_RANGES = ['All', 'Under ₹50', '₹50 - ₹150', '₹150 - ₹500', 'Above ₹500'];
@@ -37,6 +37,7 @@ const SearchAndFilterScreen = ({ navigation, route }: any) => {
   const [selectedPrice, setSelectedPrice] = useState('All');
   const [selectedSort, setSelectedSort] = useState<SortOption>('Relevance');
   const [recentSearches, setRecentSearches] = useState<string[]>(INITIAL_RECENT_SEARCHES);
+  const [popularSearches, setPopularSearches] = useState<string[]>(FALLBACK_POPULAR_SEARCHES);
   const [showFilters, setShowFilters] = useState(openFiltersParam);
   const [allProducts, setAllProducts] = useState<any[]>(ALL_PRODUCTS);
   const [isLoading, setIsLoading] = useState(true);
@@ -44,6 +45,27 @@ const SearchAndFilterScreen = ({ navigation, route }: any) => {
   const [searchError, setSearchError] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState(0);
   const [results, setResults] = useState<any[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    homeApi
+      .getPopularSearches()
+      .then((res) => {
+        if (!active) return;
+        const terms = (res.terms || [])
+          .map((t) => t.term?.trim())
+          .filter((term): term is string => Boolean(term));
+        if (terms.length > 0) {
+          setPopularSearches(terms);
+        }
+      })
+      .catch(() => {
+        // Keep default suggestions if popular search endpoint is unavailable
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -381,7 +403,7 @@ const SearchAndFilterScreen = ({ navigation, route }: any) => {
             <View style={styles.section}>
               <LocalizedText style={styles.sectionTitle}>Popular Searches</LocalizedText>
               <View style={styles.tagsWrap}>
-                {POPULAR_SEARCHES.map((item) => (
+                {popularSearches.map((item) => (
                   <TouchableOpacity
                     key={item}
                     style={styles.tag}

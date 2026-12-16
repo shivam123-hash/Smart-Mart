@@ -159,6 +159,16 @@ export function mapMarketProductToCard(product: MarketProductRow) {
   };
 }
 
+export interface PopularSearchTerm {
+  term: string;
+  count: number;
+}
+
+export interface PopularSearchesResponse {
+  windowDays: number;
+  terms: PopularSearchTerm[];
+}
+
 export const homeApi = {
   getStores(limit = 10): Promise<PaginatedResponse<StoreRow>> {
     return apiClient.get<PaginatedResponse<StoreRow>>(`/stores?limit=${limit}`, {
@@ -206,5 +216,11 @@ export const homeApi = {
 
   getRecentOrders(limit = 5): Promise<PaginatedResponse<CustomerOrderSummary>> {
     return apiClient.get<PaginatedResponse<CustomerOrderSummary>>(`/orders?limit=${limit}`);
+  },
+
+  getPopularSearches(): Promise<PopularSearchesResponse> {
+    return apiClient.get<PopularSearchesResponse>('/search/popular', {
+      anonymous: true,
+    });
   },
 };

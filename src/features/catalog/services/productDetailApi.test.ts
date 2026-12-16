@@ -3,6 +3,7 @@ import {
   mapDetailToCard,
   mapReviewRow,
   productDetailApi,
+  resetStoreReviewsRouteProbe,
   resolveProductImages,
 } from './productDetailApi';
 
@@ -25,6 +26,7 @@ describe('productDetailApi', () => {
     setApiBaseUrl('http://49.13.70.253:9988/api/v1');
     setWebBaseUrl('http://49.13.70.253:9989');
     setAccessToken('customer-token');
+    resetStoreReviewsRouteProbe();
   });
 
   afterEach(() => {
@@ -152,5 +154,71 @@ describe('productDetailApi', () => {
     expect(fetchMock.mock.calls[0][0]).toBe(
       'http://49.13.70.253:9988/api/v1/stores/store-1/reviews?limit=10',
     );
+  });
+
+  it('checks my review eligibility, creates a review, and updates it', async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(
+        mockJsonResponse(200, {
+          canReview: true,
+          reason: null,
+          review: null,
+        }),
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse(201, { id: 'rev-1', rating: 5, comment: 'Crisp apples!' }),
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse(200, { id: 'rev-1', rating: 4, comment: 'Good quality' }),
+      );
+    globalThis.fetch = fetchMock;
+
+    const state = await productDetailApi.getMyReview('prod-1');
+    expect(state.canReview).toBe(true);
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'http://49.13.70.253:9988/api/v1/products/prod-1/reviews/mine',
+    );
+
+    const created = await productDetailApi.createReview('prod-1', {
+      rating: 5,
+      comment: 'Crisp apples!',
+    });
+    expect(created.rating).toBe(5);
+    expect(fetchMock.mock.calls[1][1]).toMatchObject({
+      method: 'POST',
+      body: JSON.stringify({ rating: 5, comment: 'Crisp apples!' }),
+    });
+
+    const updated = await productDetailApi.updateMyReview('prod-1', {
+      rating: 4,
+      comment: 'Good quality',
+    });
+    expect(updated.rating).toBe(4);
+    expect(fetchMock.mock.calls[2][1]).toMatchObject({
+      method: 'PATCH',
+      body: JSON.stringify({ rating: 4, comment: 'Good quality' }),
+    });
+  });
+
+  it('falls back to product reviews cleanly and skips repeated 404 probes when store reviews route is missing', async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(
+        mockJsonResponse(404, {
+          status: 404,
+          detail: 'Cannot GET /api/v1/stores/store-1/reviews?limit=10',
+        }),
+      )
+      .mockResolvedValueOnce(mockJsonResponse(200, { data: [] }))
+      .mockResolvedValueOnce(mockJsonResponse(200, { data: [] }));
+    globalThis.fetch = fetchMock;
+
+    const first = await productDetailApi.getStoreReviews('store-1', 10);
+    expect(first.data).toEqual([]);
+
+    const second = await productDetailApi.getStoreReviews('store-1', 50);
+    expect(second.data).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 });

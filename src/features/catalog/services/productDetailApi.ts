@@ -87,7 +87,18 @@ export interface WishlistRow {
   available?: boolean;
 }
 
+export interface MyProductReviewState {
+  canReview: boolean;
+  reason: 'NOT_PURCHASED' | null;
+  review: ProductReviewRow | null;
+}
+
 const FALLBACK_IMAGE = 'https://cdn-icons-png.flaticon.com/512/3194/3194591.png';
+let storeReviewsRouteUnavailable = false;
+
+export function resetStoreReviewsRouteProbe(): void {
+  storeReviewsRouteUnavailable = false;
+}
 
 export function resolveProductImages(images?: string[], fallback?: string): string[] {
   const resolved = (images ?? [])
@@ -140,18 +151,24 @@ export const productDetailApi = {
   },
 
   async getStoreReviews(storeId: string, limit = 10): Promise<ProductReviewsPageResponse> {
-    try {
-      return await apiClient.get<ProductReviewsPageResponse>(
-        `/stores/${encodeURIComponent(storeId)}/reviews?limit=${limit}`,
-        { anonymous: true },
-      );
-    } catch (error) {
-      // Backend does not yet expose GET /stores/:id/reviews (404); aggregate from the store's products instead.
-      if (!(error instanceof ApiError) || error.status !== 404) {
-        throw error;
+    if (!storeReviewsRouteUnavailable) {
+      try {
+        return await apiClient.get<ProductReviewsPageResponse>(
+          `/stores/${encodeURIComponent(storeId)}/reviews?limit=${limit}`,
+          { anonymous: true, silentStatuses: [404] },
+        );
+      } catch (error) {
+        // Live server may not have GET /stores/:id/reviews deployed yet (404); aggregate from the store's products instead.
+        if (!(error instanceof ApiError) || error.status !== 404) {
+          throw error;
+        }
+        if (/cannot get /i.test(error.message)) {
+          storeReviewsRouteUnavailable = true;
+        }
       }
+    }
 
-      const productsPage = await apiClient
+    const productsPage = await apiClient
         .get<{ data: MarketProductRow[] }>(
           `/stores/${encodeURIComponent(storeId)}/products?limit=6`,
           { anonymous: true },
@@ -211,7 +228,6 @@ export const productDetailApi = {
         },
         summary: { average, count },
       };
-    }
   },
 
   async getSimilarProducts(aisleKey: string, excludeId: string) {
@@ -232,5 +248,42 @@ export const productDetailApi = {
 
   removeFromWishlist(productId: string): Promise<unknown> {
     return apiClient.delete(`/wishlist/${encodeURIComponent(productId)}`);
+  },
+
+  getMyReview(productId: string): Promise<MyProductReviewState> {
+    return apiClient.get<MyProductReviewState>(
+      `/products/${encodeURIComponent(productId)}/reviews/mine`,
+    );
+  },
+
+  createReview(
+    productId: string,
+    payload: { rating: number; comment?: string | null },
+  ): Promise<ProductReviewRow> {
+    const body: { rating: number; comment?: string | null } = { rating: payload.rating };
+    if (payload.comment !== undefined) {
+      body.comment = payload.comment;
+    }
+    return apiClient.post<ProductReviewRow>(
+      `/products/${encodeURIComponent(productId)}/reviews`,
+      body,
+    );
+  },
+
+  updateMyReview(
+    productId: string,
+    payload: { rating?: number; comment?: string | null },
+  ): Promise<ProductReviewRow> {
+    const body: { rating?: number; comment?: string | null } = {};
+    if (payload.rating !== undefined) {
+      body.rating = payload.rating;
+    }
+    if (payload.comment !== undefined) {
+      body.comment = payload.comment;
+    }
+    return apiClient.patch<ProductReviewRow>(
+      `/products/${encodeURIComponent(productId)}/reviews/mine`,
+      body,
+    );
   },
 };

@@ -299,6 +299,20 @@ export const deliveryApi = {
     );
   },
 
+  presignProofPhoto(
+    orderId: string,
+    contentType: string,
+    sizeBytes: number,
+  ): Promise<PresignedKycUpload> {
+    return withApiLog(
+      `POST /delivery/orders/${orderId}/proof-photo`,
+      apiClient.post<PresignedKycUpload>(
+        `/delivery/orders/${encodeURIComponent(orderId)}/proof-photo`,
+        { contentType, sizeBytes },
+      ),
+    );
+  },
+
   deliverOrder(orderId: string, otp: string, photoUrl?: string): Promise<ActiveDeliveryOrderDetail> {
     return withApiLog(
       `POST /delivery/orders/${orderId}/deliver`,
@@ -353,6 +367,36 @@ export const deliveryApi = {
       apiClient.get<PaginatedDeliveryResponse<WalletLedgerRow>>(
         `/delivery/wallet/transactions?page=${page}&limit=${limit}`,
       ),
+    );
+  },
+
+  createWalletTopup(amountPaise: number): Promise<{
+    topupId: string;
+    amountPaise: number;
+    gatewayOrder: {
+      providerOrderId: string;
+      amount: number;
+      currency: 'INR';
+      keyId: string;
+    } | null;
+  }> {
+    return withApiLog(
+      'POST /delivery/wallet/topup',
+      apiClient.post('/delivery/wallet/topup', { amountPaise: Math.round(amountPaise) }),
+    );
+  },
+
+  verifyWalletTopup(
+    topupId: string,
+    payload: {
+      providerOrderId: string;
+      providerPaymentId: string;
+      signature: string;
+    },
+  ): Promise<{ status: string; balancePaise: number }> {
+    return withApiLog(
+      `POST /delivery/wallet/topup/${topupId}/verify`,
+      apiClient.post(`/delivery/wallet/topup/${encodeURIComponent(topupId)}/verify`, payload),
     );
   },
 

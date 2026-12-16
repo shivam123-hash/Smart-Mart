@@ -157,4 +157,24 @@ describe('homeApi', () => {
       'http://49.13.70.253:9988/api/v1/products?q=apple&aisleKey=fruits&limit=20',
     );
   });
+
+  it('fetches popular search terms from GET /search/popular', async () => {
+    const fetchMock = jest.fn().mockResolvedValueOnce(
+      mockJsonResponse(200, {
+        windowDays: 7,
+        terms: [
+          { term: 'milk', count: 42 },
+          { term: 'apples', count: 31 },
+        ],
+      }),
+    );
+    globalThis.fetch = fetchMock;
+
+    const popular = await homeApi.getPopularSearches();
+    expect(popular.windowDays).toBe(7);
+    expect(popular.terms.map((t) => t.term)).toEqual(['milk', 'apples']);
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'http://49.13.70.253:9988/api/v1/search/popular',
+    );
+  });
 });
