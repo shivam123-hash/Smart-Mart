@@ -255,10 +255,9 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
       shop: {
         id: item.store?.id,
         slug: item.store?.slug,
-        name: item.store?.storeName || 'Local Store',
+        name: item.store?.storeName || 'Store',
         rating: item.store?.rating ?? 0,
         isOpen: item.store?.isOpen ?? true,
-        address: 'Local Store',
       },
     });
   };
@@ -565,7 +564,7 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
               </View>
               <View style={styles.shopInfo}>
                 <LocalizedText style={styles.shopName}>
-                  {item.store?.storeName || 'Green Valley Organic Mart'}
+                  {item.store?.storeName || 'Store'}
                 </LocalizedText>
                 <LocalizedText style={styles.shopSubtext}>
                   {item.store?.isOpen === false ? 'Currently closed' : 'Open for delivery'}
@@ -575,7 +574,7 @@ const ProductDetailsScreen = ({ route, navigation }: any) => {
             <View style={styles.ratingBadge}>
               <Icon name="star" size={15} color="#1A632C" style={styles.ratingStarIcon} />
               <LocalizedText style={styles.ratingBadgeText}>
-                {(item.store?.rating ?? 4.8).toFixed(1)} Rating
+                {(item.store?.rating ?? 0).toFixed(1)} Rating
               </LocalizedText>
             </View>
           </TouchableOpacity>

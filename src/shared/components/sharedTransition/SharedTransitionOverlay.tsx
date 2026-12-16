@@ -6,9 +6,7 @@ import TouchableOpacity from '../AnimatedTouchableOpacity';
 import BackButton from '../BackButton';
 import Icon from '@react-native-vector-icons/feather';
 import { useSharedTransition } from './SharedTransitionContext';
-import { getProductReviews } from '../../../features/catalog/data/productReviews';
 import { useCart } from '../../../features/cart/context/CartContext';
-import { useFeedback } from '../feedback/FeedbackProvider';
 import { useAuth } from '../../../features/auth/context/AuthContext';
 import { useWishlist } from '../../../features/catalog/context/WishlistContext';
 import {
@@ -135,7 +133,6 @@ export const SharedTransitionOverlay = ({
   );
   const [similarProducts, setSimilarProducts] = useState<any[]>([]);
   const { items: cartItems, addProduct, updateQuantity, itemCount } = useCart();
-  const { showToast } = useFeedback();
   const { isAuthenticated } = useAuth();
   const { isFavorite: isProductFavorite, toggleFavorite } = useWishlist();
   const insets = useSafeAreaInsets();
@@ -496,10 +493,7 @@ export const SharedTransitionOverlay = ({
 
   const openSimilarProduct = (product: any) => {
     similarCardRefs.current[product.id]?.measureInWindow((x, y, width, height) => {
-      openProduct(
-        { ...product, reviews: getProductReviews(product) },
-        { x, y, width, height },
-      );
+      openProduct(product, { x, y, width, height });
     });
   };
 
@@ -968,7 +962,7 @@ export const SharedTransitionOverlay = ({
               <View style={styles.reviewsHeadingRow}>
                 <LocalizedText style={styles.sectionTitle}>Reviews</LocalizedText>
                 <TouchableOpacity
-                  onPress={() => onNavigateToReviews(activeItem)}
+                  onPress={() => onNavigateToReviews(displayItem ?? activeItem)}
                   activeOpacity={0.7}
                   accessibilityRole="button"
                   accessibilityLabel="See all product reviews"

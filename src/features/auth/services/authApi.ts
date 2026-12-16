@@ -4,14 +4,38 @@ export type ApiRole = 'super_admin' | 'admin' | 'vendor' | 'staff' | 'customer' 
 
 export type VehicleType = 'bicycle' | 'scooter' | 'motorcycle' | 'ev_scooter';
 
+export type AppLanguage = 'en' | 'hi';
+
+export type Gender = 'male' | 'female' | 'other' | 'prefer_not_to_say';
+
+export interface RiderApplicationSummary {
+  partnerId: string;
+  status: 'pending' | 'active' | 'suspended';
+  statusReason: string | null;
+  kycStatus: 'not_started' | 'submitted' | 'verified' | 'rejected';
+  kycRejectedReason: string | null;
+  canGoOnline: boolean;
+}
+
 export interface SessionUser {
   id: string;
   name: string;
   role: ApiRole;
-  email?: string;
+  email?: string | null;
   phone?: string;
   status?: string;
   vendorId?: string | null;
+  gender?: Gender | null;
+  language?: AppLanguage;
+  roles?: ApiRole[];
+  riderApplication?: RiderApplicationSummary | null;
+}
+
+export interface RiderApplicationResponse {
+  applicationId: string;
+  status: 'pending' | 'active' | 'suspended';
+  kycStatus: 'not_started' | 'submitted' | 'verified' | 'rejected';
+  next: 'switch_to_delivery_and_submit_kyc';
 }
 
 export interface AuthSessionResponse {
@@ -174,5 +198,43 @@ export const authApi = {
     return apiClient.post<ApplicationStatusResponse>('/auth/apply/rider', payload, {
       anonymous: true,
     });
+  },
+
+  async requestPasswordResetOtp(identifier: string): Promise<RequestOtpResponse> {
+    return apiClient.post<RequestOtpResponse>(
+      '/auth/forgot-password/request-otp',
+      { identifier: identifier.trim().toLowerCase() },
+      { anonymous: true },
+    );
+  },
+
+  async resetPassword(input: {
+    requestId: string;
+    otp: string;
+    newPassword: string;
+  }): Promise<{ reset: boolean }> {
+    return apiClient.post<{ reset: boolean }>(
+      '/auth/forgot-password/reset',
+      {
+        requestId: input.requestId,
+        otp: input.otp.trim(),
+        newPassword: input.newPassword,
+      },
+      { anonymous: true },
+    );
+  },
+
+  async applyToDeliver(vehicleType: VehicleType): Promise<RiderApplicationResponse> {
+    return apiClient.post<RiderApplicationResponse>('/auth/me/rider-application', {
+      vehicleType,
+    });
+  },
+
+  async switchRole(role: 'customer' | 'delivery'): Promise<AuthSessionResponse> {
+    const res = await apiClient.post<AuthSessionResponse>('/auth/switch-role', {
+      role,
+    });
+    setAccessToken(res.accessToken);
+    return res;
   },
 };

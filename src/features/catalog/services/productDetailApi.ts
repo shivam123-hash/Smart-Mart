@@ -54,7 +54,16 @@ export interface ProductReviewRow {
   images?: string[];
 }
 
-export function mapReviewRow(r: ProductReviewRow) {
+export interface ProductReview {
+  id: string;
+  name: string;
+  date: string;
+  rating: number;
+  text: string;
+  images: string[];
+}
+
+export function mapReviewRow(r: ProductReviewRow): ProductReview {
   return {
     id: r.id,
     name: r.authorName || r.customerName || r.author?.name || 'Verified Buyer',

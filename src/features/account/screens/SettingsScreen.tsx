@@ -16,6 +16,7 @@ import { useBiometricLock } from '../../auth/biometrics/BiometricLockProvider';
 import { useAuth } from '../../auth/context/AuthContext';
 import { getApiErrorMessage } from '../../../shared/api/apiClient';
 import { notificationsApi, type NotificationPreferences } from '../services/notificationsApi';
+import { profileApi } from '../services/profileApi';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 
@@ -158,6 +159,8 @@ const SettingsScreen = ({ navigation }: any) => {
 
   // Settings state
   const [pushEnabled, setPushEnabled] = useState(true);
+  const [emailEnabled, setEmailEnabled] = useState(true);
+  const [smsEnabled, setSmsEnabled] = useState(true);
   const [orderUpdates, setOrderUpdates] = useState(true);
   const [offersEnabled, setOffersEnabled] = useState(true);
   // Sheets
@@ -200,6 +203,8 @@ const SettingsScreen = ({ navigation }: any) => {
       .then((prefs) => {
         if (!active) return;
         setPushEnabled(Boolean(prefs.push));
+        setEmailEnabled(Boolean(prefs.email));
+        setSmsEnabled(Boolean(prefs.sms));
         setOrderUpdates(Boolean(prefs.orderUpdates));
         setOffersEnabled(Boolean(prefs.offers));
       })
@@ -214,17 +219,25 @@ const SettingsScreen = ({ navigation }: any) => {
   }, [isAuthenticated, showToast]);
 
   const handleTogglePreference = (
-    key: keyof Pick<NotificationPreferences, 'push' | 'orderUpdates' | 'offers'>,
+    key: keyof NotificationPreferences,
     value: boolean,
   ) => {
-    const setter =
-      key === 'push'
-        ? setPushEnabled
-        : key === 'orderUpdates'
-          ? setOrderUpdates
-          : setOffersEnabled;
-    const previous =
-      key === 'push' ? pushEnabled : key === 'orderUpdates' ? orderUpdates : offersEnabled;
+    const setters: Record<keyof NotificationPreferences, React.Dispatch<React.SetStateAction<boolean>>> = {
+      push: setPushEnabled,
+      email: setEmailEnabled,
+      sms: setSmsEnabled,
+      orderUpdates: setOrderUpdates,
+      offers: setOffersEnabled,
+    };
+    const values: NotificationPreferences = {
+      push: pushEnabled,
+      email: emailEnabled,
+      sms: smsEnabled,
+      orderUpdates,
+      offers: offersEnabled,
+    };
+    const setter = setters[key];
+    const previous = values[key];
     setter(value);
     if (isAuthenticated) {
       notificationsApi.updatePreferences({ [key]: value }).catch((error: unknown) => {
@@ -394,6 +407,22 @@ const SettingsScreen = ({ navigation }: any) => {
               (val) => handleTogglePreference('orderUpdates', val)
             )}
             {renderToggleRow(
+              'mail',
+              '#3498DB',
+              'Email Notifications',
+              'Order receipts and announcements',
+              emailEnabled,
+              (val) => handleTogglePreference('email', val)
+            )}
+            {renderToggleRow(
+              'message-square',
+              '#16A085',
+              'SMS Alerts',
+              'Critical delivery OTP & updates',
+              smsEnabled,
+              (val) => handleTogglePreference('sms', val)
+            )}
+            {renderToggleRow(
               'tag',
               '#FF6B6B',
               'Offers & Promotions',
@@ -463,7 +492,12 @@ const SettingsScreen = ({ navigation }: any) => {
               activeOpacity={0.85}
               onPress={() => {
                 void setLanguage(lang.code)
-                  .then(() => setShowLanguage(false))
+                  .then(() => {
+                    if (isAuthenticated && (lang.code === 'en' || lang.code === 'hi')) {
+                      void profileApi.updateProfile({ language: lang.code }).catch(() => {});
+                    }
+                    setShowLanguage(false);
+                  })
                   .catch((error: unknown) => {
                     console.error('Unable to update the app language.', error);
                     showDialog(

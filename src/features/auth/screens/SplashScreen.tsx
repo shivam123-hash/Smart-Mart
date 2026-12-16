@@ -17,7 +17,7 @@ const SplashScreen = ({ navigation }: any) => {
             Animated.delay(500), // wait half a second before starting
             Animated.parallel([
                 Animated.timing(moveAnim, {
-                    toValue: -90, // Move the image to the left
+                    toValue: -102, // Move the image to the left
                     duration: 800,
                     useNativeDriver: true,
                 }),
@@ -70,7 +70,14 @@ const SplashScreen = ({ navigation }: any) => {
                     resizeMode="contain"
                 />
                 <Animated.View style={[styles.textContainer, { opacity: fadeAnim }]}>
-                    <LocalizedText style={styles.logoText}>mart Mart</LocalizedText>
+                    <LocalizedText
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.75}
+                        style={styles.logoText}
+                    >
+                        martMartKart
+                    </LocalizedText>
                 </Animated.View>
             </Animated.View>
 
@@ -111,11 +118,11 @@ const styles = StyleSheet.create({
     textContainer: {
         position: 'absolute',
         left: 130,
-        width: 250,
-        top: 105
+        width: 245,
+        top: 108,
     },
     logoText: {
-        fontSize: 35,
+        fontSize: 28,
         fontFamily: 'Poppins-Bold',
         color: '#1A632Cff',
     },

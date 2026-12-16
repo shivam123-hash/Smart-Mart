@@ -1,7 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import LocalizedText from '../../shared/i18n/LocalizedText';
-import { Animated, Easing, PermissionsAndroid, Platform, RefreshControl, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
-import { useFocusEffect } from '@react-navigation/native';
+import { Animated, Easing, Platform, RefreshControl, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
 import TouchableOpacity from '../../shared/components/AnimatedTouchableOpacity';
 import { AnimatedCardEntrance } from '../../shared/components/AnimatedCardEntrance';
 import { createBottomTabNavigator, BottomTabBarProps } from '@react-navigation/bottom-tabs';
@@ -27,44 +26,10 @@ import {
   RiderKycView,
 } from '../../features/delivery/services/deliveryApi';
 
-const OFFER_RADIUS_KM = 10;
+import { getCurrentDeviceLocation } from '../../shared/services/deviceLocation';
+import { realtimeSocket } from '../../shared/services/realtimeSocket';
 
-async function getCurrentDeviceLocation(): Promise<LatLngDto | null> {
-  try {
-    if (Platform.OS === 'android') {
-      const granted = await PermissionsAndroid.request(
-        PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
-      );
-      if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
-        return null;
-      }
-    }
-    const geo = (globalThis as { navigator?: { geolocation?: { getCurrentPosition?: Function } } })
-      ?.navigator?.geolocation;
-    const getCurrentPosition = geo?.getCurrentPosition;
-    if (!getCurrentPosition) {
-      return null;
-    }
-    return await new Promise<LatLngDto | null>((resolve) => {
-      getCurrentPosition.call(
-        geo,
-        (pos: { coords?: { latitude?: number; longitude?: number } }) => {
-          const lat = pos?.coords?.latitude;
-          const lng = pos?.coords?.longitude;
-          if (typeof lat === 'number' && typeof lng === 'number') {
-            resolve({ lat, lng });
-          } else {
-            resolve(null);
-          }
-        },
-        () => resolve(null),
-        { enableHighAccuracy: true, timeout: 5000, maximumAge: 10000 },
-      );
-    });
-  } catch {
-    return null;
-  }
-}
+const OFFER_RADIUS_KM = 10;
 import { useFeedback } from '../../shared/components/feedback/FeedbackProvider';
 import { ApiError } from '../../shared/api/apiClient';
 
@@ -94,8 +59,6 @@ const ACTIVE_DELIVERY: Omit<DeliveryOrder, 'status' | 'time'> = {
   eta: '—',
   earning: '₹0',
 };
-
-const DELIVERY_ORDERS: DeliveryOrder[] = [];
 
 type FeatherIconName = React.ComponentProps<typeof Icon>['name'];
 
@@ -268,14 +231,72 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
   }, [isDelivery, markDashboardFetched, navigation, shouldFetchDashboardOnFocus]);
 
   useEffect(() => {
+    if (!isDelivery) return;
+    const reloadSilent = () => {
+      Promise.allSettled([
+        deliveryApi.getProfile(),
+        deliveryApi.getActiveOrder(),
+        deliveryApi.getOffers(),
+        deliveryApi.getKyc(),
+      ]).then(([profileRes, activeRes, offersRes, kycRes]) => {
+        if (profileRes.status === 'fulfilled') {
+          setRiderProfile(profileRes.value);
+          setIsOnline(profileRes.value.isOnline);
+        }
+        if (activeRes.status === 'fulfilled') setActiveOrder(activeRes.value);
+        if (offersRes.status === 'fulfilled') {
+          setOffers(filterOffersWithinRadius(offersRes.value || [], OFFER_RADIUS_KM));
+        }
+        if (kycRes.status === 'fulfilled') setKyc(kycRes.value);
+      });
+    };
+
+    const unsubAssigned = realtimeSocket.on('delivery.assigned', () => {
+      showToast('New delivery assigned!', 'success');
+      reloadSilent();
+    });
+    const unsubWallet = realtimeSocket.on('wallet.updated', () => {
+      reloadSilent();
+    });
+    const unsubLowWallet = realtimeSocket.on('wallet.low_balance', () => {
+      showToast('Wallet balance is low. Top up to accept more offers.', 'info');
+      reloadSilent();
+    });
+    const unsubKyc = realtimeSocket.on('kyc.status_changed', (payload: any) => {
+      const nextStatus = typeof payload?.status === 'string' ? payload.status : '';
+      showToast(
+        nextStatus === 'verified'
+          ? 'KYC verified! You can now go online.'
+          : 'KYC status updated.',
+        nextStatus === 'verified' ? 'success' : 'info',
+      );
+      reloadSilent();
+    });
+
+    return () => {
+      unsubAssigned();
+      unsubWallet();
+      unsubLowWallet();
+      unsubKyc();
+    };
+  }, [isDelivery, showToast]);
+
+  useEffect(() => {
     if (!isDelivery || !isOnline) return;
+    realtimeSocket.sendRiderHeartbeat();
+    const heartbeat = setInterval(() => {
+      realtimeSocket.sendRiderHeartbeat();
+    }, 30000);
     const interval = setInterval(() => {
       deliveryApi
         .getOffers()
         .then((list) => setOffers(filterOffersWithinRadius(list || [], OFFER_RADIUS_KM)))
         .catch(() => {});
     }, 10000);
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(heartbeat);
+      clearInterval(interval);
+    };
   }, [isDelivery, isOnline]);
 
   useEffect(() => {
@@ -293,6 +314,16 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
     if (answeringOfferId) return;
     setAnsweringOfferId(offerId);
     try {
+      const detail = await deliveryApi.getOfferDetail(offerId).catch(() => null);
+      if (detail && detail.canAfford === false) {
+        const shortfallText =
+          typeof detail.shortfallPaise === 'number' && detail.shortfallPaise > 0
+            ? ` Please add at least ${formatPaiseToRupees(detail.shortfallPaise)} to your rider wallet.`
+            : ' Please top up your rider wallet before accepting.';
+        showDialog('Insufficient wallet balance', `You cannot afford the pick fee for this order.${shortfallText}`);
+        navigation.navigate('PayoutHistoryScreen');
+        return;
+      }
       const accepted = await deliveryApi.acceptOffer(offerId);
       setActiveOrder(accepted.order);
       setOffers((prev) => prev.filter((o) => o.id !== offerId));
@@ -319,8 +350,11 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
     }
   };
 
-  const kycStatusLower = (kyc?.status || 'not_started').toLowerCase();
-  const isKycVerified = !isDelivery || (kyc !== null && kycStatusLower === 'verified');
+  const kycStatusLower = (kyc?.status || riderProfile?.kycStatus || 'not_started').toLowerCase();
+  const isKycVerified =
+    !isDelivery ||
+    Boolean(riderProfile?.canGoOnline) ||
+    (kyc !== null && kycStatusLower === 'verified');
 
   const handleToggleOnline = async () => {
     if (togglingOnline) {
@@ -356,11 +390,22 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
       }
     } catch (error) {
       setIsOnline(!nextOnline);
-      const message =
-        error instanceof ApiError
-          ? error.message
-          : 'Unable to update availability right now.';
-      showDialog('Status update failed', message);
+      const code = error instanceof ApiError ? error.code : undefined;
+      if (code === 'RIDER_NOT_APPROVED' || code === 'KYC_NOT_VERIFIED') {
+        showDialog(
+          'Verification required',
+          error instanceof ApiError
+            ? error.message
+            : 'Complete your KYC & vehicle documents to go online.',
+        );
+        navigation.navigate('DeliveryVehicleDocumentsScreen');
+      } else {
+        const message =
+          error instanceof ApiError
+            ? error.message
+            : 'Unable to update availability right now.';
+        showDialog('Status update failed', message);
+      }
     } finally {
       setTogglingOnline(false);
     }
@@ -433,7 +478,7 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
     <View style={styles.safeArea}>
       <StatusBar barStyle="light-content" />
       <ScrollView
-        contentContainerStyle={styles.dashboardContent}
+        contentContainerStyle={[styles.dashboardContent, { paddingBottom: insets.bottom + 110 }]}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
@@ -1162,10 +1207,11 @@ const DeliveryOrderCard = ({
 };
 
 const DeliveriesScreen = ({ navigation }: { navigation: any }) => {
+  const insets = useSafeAreaInsets();
   const { isAuthenticated, user } = useAuth();
   const isDelivery = isAuthenticated && user?.role === 'delivery';
   const [filter, setFilter] = useState<DeliveryFilter>('All');
-  const [orders, setOrders] = useState<DeliveryOrder[]>(isDelivery ? [] : DELIVERY_ORDERS);
+  const [orders, setOrders] = useState<DeliveryOrder[]>([]);
   const [loadingOrders, setLoadingOrders] = useState(isDelivery);
   const [refreshingDeliveries, setRefreshingDeliveries] = useState(false);
   const { shouldFetchOnFocus: shouldFetchDeliveriesOnFocus, markFetched: markDeliveriesFetched } = useFocusCooldown();
@@ -1173,7 +1219,7 @@ const DeliveriesScreen = ({ navigation }: { navigation: any }) => {
 
   const fetchDeliveries = React.useCallback(async () => {
     if (!isDelivery) {
-      setOrders(DELIVERY_ORDERS);
+      setOrders([]);
       setRiderProfile(null);
       return;
     }
@@ -1264,7 +1310,7 @@ const DeliveriesScreen = ({ navigation }: { navigation: any }) => {
     <SafeAreaView style={styles.safeArea} edges={['top']}>
       <StatusBar barStyle="dark-content" />
       <ScrollView
-        contentContainerStyle={styles.deliveriesContent}
+        contentContainerStyle={[styles.deliveriesContent, { paddingBottom: insets.bottom + 110 }]}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
@@ -1430,10 +1476,12 @@ const DELIVERY_PROFILE_OPTIONS: DeliveryProfileOption[] = [
 ];
 
 const DeliveryProfileScreen = ({ navigation }: { navigation: any }) => {
-  const { user, logout, refreshProfile } = useAuth();
-  const { showToast } = useFeedback();
+  const insets = useSafeAreaInsets();
+  const { user, logout, refreshProfile, switchRole } = useAuth();
+  const { showDialog, showToast } = useFeedback();
   const [showLogout, setShowLogout] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [switchingRole, setSwitchingRole] = useState(false);
   const [refreshingProfile, setRefreshingProfile] = useState(false);
   const hasFetchedProfileRef = useRef(false);
 
@@ -1550,7 +1598,7 @@ const DeliveryProfileScreen = ({ navigation }: { navigation: any }) => {
             tintColor="#258B3E"
           />
         }
-        contentContainerStyle={styles.profileContent}
+        contentContainerStyle={[styles.profileContent, { paddingBottom: insets.bottom + 110 }]}
       >
         <Animated.View
           style={[
@@ -1624,20 +1672,38 @@ const DeliveryProfileScreen = ({ navigation }: { navigation: any }) => {
 
         <TouchableOpacity
           accessibilityRole="button"
-          onPress={() =>
-            (navigation.getParent() ?? navigation).reset({
-              index: 0,
-              routes: [{ name: 'MainNavigation' }],
-            })
-          }
+          disabled={switchingRole}
+          onPress={async () => {
+            if (switchingRole) return;
+            setSwitchingRole(true);
+            try {
+              await switchRole('customer');
+              (navigation.getParent() ?? navigation).reset({
+                index: 0,
+                routes: [{ name: 'MainNavigation' }],
+              });
+            } catch (error) {
+              showDialog(
+                'Cannot switch mode',
+                getApiErrorMessage(
+                  error,
+                  'Complete or hand off your active delivery before switching to customer mode.',
+                ),
+              );
+            } finally {
+              setSwitchingRole(false);
+            }
+          }}
           activeOpacity={0.85}
-          style={styles.switchRoleButton}
+          style={[styles.switchRoleButton, switchingRole && { opacity: 0.65 }]}
         >
           <View style={styles.switchRoleIcon}>
             <Icon name="shopping-bag" size={17} color="#258B3E" />
           </View>
           <View style={styles.switchRoleCopy}>
-            <LocalizedText style={styles.switchRoleTitle}>Switch to customer</LocalizedText>
+            <LocalizedText style={styles.switchRoleTitle}>
+              {switchingRole ? 'Switching to customer...' : 'Switch to customer'}
+            </LocalizedText>
             <LocalizedText style={styles.switchRoleSubtitle}>
               Open your grocery shopping space
             </LocalizedText>

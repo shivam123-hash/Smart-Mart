@@ -5,6 +5,7 @@ import SplashScreen from '../../features/auth/screens/SplashScreen';
 import OnBoardingScreen from '../../features/auth/screens/OnboardingScreen';
 import LoginScreen from '../../features/auth/screens/LoginScreen';
 import SignupScreen from '../../features/auth/screens/SignupScreen';
+import ForgotPasswordScreen from '../../features/auth/screens/ForgotPasswordScreen';
 import ProductDetailsScreen from '../../features/catalog/screens/ProductDetailsScreen';
 import ReviewsScreen from '../../features/catalog/screens/ReviewsScreen';
 import ProductListScreen from '../../features/catalog/screens/ProductListScreen';
@@ -48,6 +49,7 @@ const RootNavigation = () => {
       <Stack.Screen name="OnBoardingScreen" component={OnBoardingScreen} />
       <Stack.Screen name="LoginScreen" component={LoginScreen} />
       <Stack.Screen name="SignupScreen" component={SignupScreen} />
+      <Stack.Screen name="ForgotPasswordScreen" component={ForgotPasswordScreen} />
       <Stack.Screen name="MainNavigation" component={MainNavigation} />
       <Stack.Screen name="DeliveryNavigation" component={DeliveryNavigation} />
       <Stack.Screen name="EarningsScreen" component={EarningsScreen} />

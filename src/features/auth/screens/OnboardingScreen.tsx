@@ -7,17 +7,17 @@ import ImagePath from '../../../shared/constants/ImagePath';
 const onboardingData = [
     {
         title: 'Buy Groceries Easily\nwith Us',
-        description: 'It is a long established fact that a reader\nwill be distracted by the readable.',
+        description: 'Browse fresh produce, daily essentials, and local store favourites in minutes.',
         image: ImagePath.FirstBoardingImage,
     },
     {
         title: 'We Deliver Grocery\nat Your Doorstep',
-        description: 'It is a long established fact that a reader\nwill be distracted by the readable.',
+        description: 'Track your order live from store packing right to your doorstep.',
         image: ImagePath.SecondBoardingImage,
     },
     {
         title: 'All Your Kitchen Needs\nare Here',
-        description: 'It is a long established fact that a reader\nwill be distracted by the readable.',
+        description: 'Quick reorders, transparent pricing, and verified local merchants.',
         image: ImagePath.ThirdBoardingImage,
     }
 ];

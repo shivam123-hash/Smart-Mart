@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { View, StyleSheet, ScrollView, StatusBar, Animated, Easing, LayoutAnimation, Platform, UIManager, RefreshControl, ActivityIndicator } from 'react-native';
+import { View, StyleSheet, ScrollView, StatusBar, Animated, Easing, LayoutAnimation, Platform, UIManager, RefreshControl } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
@@ -12,6 +12,7 @@ import { AnimatedCardEntrance } from '../../../shared/components/AnimatedCardEnt
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
 import { ApiError } from '../../../shared/api/apiClient';
 import { mapNotificationRow, notificationsApi } from '../services/notificationsApi';
+import { realtimeSocket } from '../../../shared/services/realtimeSocket';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);
@@ -234,7 +235,11 @@ const NotificationsScreen = ({ navigation }: any) => {
       setRefreshing(isRefresh);
     }
     try {
-      const listRes = await notificationsApi.listNotifications({ page, limit: 30 });
+      const listRes = await notificationsApi.listNotifications({
+        page,
+        limit: 30,
+        category: filter === 'all' ? undefined : filter,
+      });
       const unreadRes = loadMore
         ? null
         : await notificationsApi.getUnreadCount().catch((error: unknown) => {
@@ -273,7 +278,25 @@ const NotificationsScreen = ({ navigation }: any) => {
         }
       }
     }
-  }, [isAuthenticated, markFetched, showToast]);
+  }, [filter, isAuthenticated, markFetched, showToast]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    return realtimeSocket.on('notification.created', (payload: any) => {
+      if (!payload || typeof payload.id !== 'string') return;
+      const mapped = mapNotificationRow({
+        id: payload.id,
+        type: typeof payload.type === 'string' ? payload.type : 'system',
+        title: typeof payload.title === 'string' ? payload.title : 'Notification',
+        body: typeof payload.body === 'string' ? payload.body : '',
+        data: payload.data && typeof payload.data === 'object' ? payload.data : null,
+        readAt: null,
+        createdAt: typeof payload.createdAt === 'string' ? payload.createdAt : new Date().toISOString(),
+      });
+      setNotifications((prev) => (prev.some((n) => n.id === mapped.id) ? prev : [mapped, ...prev]));
+      setServerUnreadCount((prev) => (prev ?? 0) + 1);
+    });
+  }, [isAuthenticated]);
 
   useEffect(() => {
     loadNotifications(false);

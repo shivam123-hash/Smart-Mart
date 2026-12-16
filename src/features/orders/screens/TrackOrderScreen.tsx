@@ -1,6 +1,6 @@
 import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { View, StyleSheet, ScrollView, RefreshControl, StatusBar, Animated, Easing } from 'react-native';
+import { View, StyleSheet, ScrollView, RefreshControl, StatusBar, Animated, Easing, Linking } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
@@ -9,6 +9,7 @@ import { useAuth } from '../../auth/context/AuthContext';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
 import { ApiError } from '../../../shared/api/apiClient';
 import { ordersApi, formatOrderStatusLabel, TrackView } from '../services/ordersApi';
+import { realtimeSocket } from '../../../shared/services/realtimeSocket';
 
 interface TimelineStep {
   title: string;
@@ -122,10 +123,44 @@ const TrackOrderScreen = ({ route, navigation }: any) => {
     if (!isCustomer || !targetOrderId || isTerminalStatus) {
       return;
     }
+    realtimeSocket.subscribeOrder(targetOrderId);
+    const handleOrderEvent = (payload: any) => {
+      if (payload?.orderId && payload.orderId !== targetOrderId) return;
+      loadTracking();
+    };
+    const handleLocationEvent = (payload: any) => {
+      if (payload?.orderId && payload.orderId !== targetOrderId) return;
+      if (typeof payload?.lat === 'number' && typeof payload?.lng === 'number') {
+        setTrackData((prev) =>
+          prev
+            ? {
+                ...prev,
+                rider: {
+                  ...prev.rider,
+                  location: { lat: payload.lat, lng: payload.lng },
+                  lastSeenAt: new Date().toISOString(),
+                },
+              }
+            : prev,
+        );
+      }
+    };
+    const unsubStatus = realtimeSocket.on('order.status_changed', handleOrderEvent);
+    const unsubAccepted = realtimeSocket.on('order.accepted', handleOrderEvent);
+    const unsubPayment = realtimeSocket.on('payment.updated', handleOrderEvent);
+    const unsubLoc = realtimeSocket.on('delivery.location_updated', handleLocationEvent);
+
     const interval = setInterval(() => {
       loadTracking();
-    }, 10000);
-    return () => clearInterval(interval);
+    }, 15000);
+    return () => {
+      clearInterval(interval);
+      unsubStatus();
+      unsubAccepted();
+      unsubPayment();
+      unsubLoc();
+      realtimeSocket.unsubscribeOrder(targetOrderId);
+    };
   }, [isCustomer, targetOrderId, isTerminalStatus, loadTracking]);
 
   const timeline = useMemo(() => buildTimelineFromTrack(trackData), [trackData]);
@@ -341,6 +376,28 @@ const TrackOrderScreen = ({ route, navigation }: any) => {
               Rider: {trackData.rider.name}{trackData.rider.phone ? ` (${trackData.rider.phone})` : ''}
             </LocalizedText>
           ) : null}
+          {trackData?.rider?.location ? (
+            <TouchableOpacity
+              activeOpacity={0.8}
+              onPress={() => {
+                const { lat, lng } = trackData.rider!.location!;
+                void Linking.openURL(
+                  `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`,
+                ).catch(() => {});
+              }}
+              style={{ marginTop: 6, flexDirection: 'row', alignItems: 'center', gap: 5 }}
+            >
+              <Icon name="map-pin" size={12} color="#258B3E" />
+              <LocalizedText style={{ fontSize: 11, color: '#258B3E', fontFamily: 'Poppins-SemiBold' }}>
+                Live GPS: {trackData.rider.location.lat.toFixed(4)}, {trackData.rider.location.lng.toFixed(4)} · View Map
+              </LocalizedText>
+            </TouchableOpacity>
+          ) : null}
+          {trackData?.vendor?.name ? (
+            <LocalizedText style={{ marginTop: 4, fontSize: 11, color: '#6b7280' }}>
+              Store: {trackData.vendor.name}
+            </LocalizedText>
+          ) : null}
         </Animated.View>
 
         {/* Section Title */}
@@ -504,7 +561,10 @@ const TrackOrderScreen = ({ route, navigation }: any) => {
             style={styles.helpCard}
             activeOpacity={0.85}
             onPress={() =>
-              navigation.navigate('LiveChatScreen', { orderId: targetOrderId || order.id })
+              navigation.navigate('LiveChatScreen', {
+                orderId: targetOrderId,
+                orderNo: trackData?.orderNo || order.id,
+              })
             }
           >
             <Icon name="headphones" size={20} color="#258B3E" style={{ marginRight: 12 }} />

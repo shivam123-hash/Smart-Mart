@@ -266,4 +266,40 @@ describe('deliveryApi', () => {
       'http://49.13.70.253:9988/api/v1/delivery/wallet/topup/top-1/verify',
     );
   });
+
+  it('fetches offer detail and updates vehicle details separately', async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(
+        mockJsonResponse(200, {
+          id: 'off-1',
+          orderId: 'ord-1',
+          orderNo: 'TK-301',
+          pickFeePaise: 500,
+          walletBalancePaise: 10000,
+          canAfford: true,
+          payoutPaise: 4500,
+        }),
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse(200, {
+          status: 'verified',
+          vehicleRegistrationNumberMasked: 'MH12XXXX99',
+        }),
+      );
+    globalThis.fetch = fetchMock;
+
+    const detail = await deliveryApi.getOfferDetail('off-1');
+    expect(detail.canAfford).toBe(true);
+    expect(detail.pickFeePaise).toBe(500);
+
+    const kyc = await deliveryApi.updateVehicle({
+      vehicleRegistrationNumber: 'MH12AB9999',
+      vehicleRcNumber: 'RC123456',
+      vehicleInsurancePolicyNumber: 'INS987654',
+      vehicleInsuranceExpiresOn: '2027-08-01',
+    });
+    expect(kyc.vehicleRegistrationNumberMasked).toBe('MH12XXXX99');
+    expect(fetchMock.mock.calls[1][1]).toMatchObject({ method: 'PUT' });
+  });
 });

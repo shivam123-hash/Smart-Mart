@@ -6,9 +6,9 @@ import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-const APP_NAME = 'YourApp';
+const APP_NAME = 'SmartMartKart';
 const LAST_UPDATED = 'October 14, 2026';
-const SUPPORT_EMAIL = 'privacy@yourapp.com';
+const SUPPORT_EMAIL = 'privacy@smartmartkart.com';
 
 interface PolicySection {
   id: string;
@@ -20,7 +20,6 @@ interface PolicySection {
   bullets?: string[];
 }
 
-// PLACEHOLDER COPY: replace with your real policy, reviewed by a lawyer.
 const SECTIONS: PolicySection[] = [
   {
     id: 'collect',

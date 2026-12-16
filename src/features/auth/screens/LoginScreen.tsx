@@ -18,7 +18,7 @@ import FloatingItems from './FloatingItems';
 import { isValidIdentifier, isValidPassword } from '../utils/authValidation';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
 import { useAuth } from '../context/AuthContext';
-import { getApiErrorMessage } from '../../../shared/api/apiClient';
+import { ApiError, getApiErrorMessage } from '../../../shared/api/apiClient';
 
 const { width, height } = Dimensions.get('window');
 
@@ -86,10 +86,30 @@ const LoginScreen = () => {
         );
       }
     } catch (error) {
-      showDialog(
-        'Sign in failed',
-        getApiErrorMessage(error, 'Unable to sign in. Please try again.'),
-      );
+      const problemCode =
+        error instanceof ApiError &&
+        error.details &&
+        typeof error.details === 'object' &&
+        'errors' in (error.details as Record<string, unknown>) &&
+        typeof (error.details as { errors?: { code?: unknown } }).errors?.code === 'string'
+          ? (error.details as { errors: { code: string } }).errors.code
+          : undefined;
+      if (problemCode === 'ACCOUNT_PENDING') {
+        showDialog(
+          'Approval pending',
+          'Your application is still awaiting admin approval and KYC verification.',
+        );
+      } else if (problemCode === 'ACCOUNT_SUSPENDED') {
+        showDialog(
+          'Account suspended',
+          'Your account is currently suspended. Contact support for help.',
+        );
+      } else {
+        showDialog(
+          'Sign in failed',
+          getApiErrorMessage(error, 'Unable to sign in. Please try again.'),
+        );
+      }
     } finally {
       setIsLoading(false);
     }
@@ -155,6 +175,13 @@ const LoginScreen = () => {
               onIconPress={() => setShowPassword((prev) => !prev)}
               labelLeftOffset={44}
             />
+
+            <LocalizedText
+              style={styles.forgotLink}
+              onPress={() => navigation.navigate('ForgotPasswordScreen')}
+            >
+              Forgot password?
+            </LocalizedText>
 
             <CustomButton
               title="Sign In"
@@ -304,6 +331,14 @@ const styles = StyleSheet.create({
   loginButton: {
     marginTop: 10,
     marginBottom: 14,
+  },
+  forgotLink: {
+    alignSelf: 'flex-end',
+    fontSize: 12,
+    fontFamily: 'Poppins-SemiBold',
+    color: '#258B3E',
+    marginTop: 4,
+    marginBottom: 6,
   },
   termsText: {
     fontSize: 11,

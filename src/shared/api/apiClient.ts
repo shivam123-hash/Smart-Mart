@@ -1,5 +1,8 @@
-let apiBaseUrl = 'http://49.13.70.253:9988/api/v1';
-let webBaseUrl = 'http://49.13.70.253:9989';
+import { getAppEnv } from '../config/env';
+
+const initialEnv = getAppEnv();
+let apiBaseUrl = initialEnv.API_BASE_URL;
+let webBaseUrl = initialEnv.WEB_BASE_URL;
 
 let accessToken: string | null = null;
 let refreshPromise: Promise<string | null> | null = null;

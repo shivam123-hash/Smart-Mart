@@ -1,12 +1,12 @@
 import React, { ReactNode, useRef } from 'react';
 import { StyleSheet, View, ViewStyle } from 'react-native';
 import TouchableOpacity from '../AnimatedTouchableOpacity';
-import { getProductReviews } from '../../../features/catalog/data/productReviews';
 import { useSharedTransition } from './SharedTransitionContext';
 
 interface ProductDetailPressableProps {
   item: {
     id?: string | number;
+    productId?: string;
     name: string;
     size?: string;
     price?: string | number;
@@ -35,8 +35,22 @@ const ProductDetailPressable = ({
   const handlePress = () => {
     cardRef.current?.measureInWindow((x, y, width, height) => {
       const openSelectedProduct = () => {
+        const normalizedId = item.id ?? item.productId;
+        const normalizedPrice =
+          typeof item.price === 'number' ? `₹${item.price}` : item.price;
+        const normalizedOriginal =
+          typeof item.originalPrice === 'number'
+            ? `₹${item.originalPrice}`
+            : item.originalPrice;
         openProduct(
-          { ...item, reviews: getProductReviews(item) },
+          {
+            ...item,
+            ...(normalizedId !== undefined ? { id: normalizedId } : {}),
+            ...(normalizedPrice !== undefined ? { price: normalizedPrice } : {}),
+            ...(normalizedOriginal !== undefined
+              ? { originalPrice: normalizedOriginal }
+              : {}),
+          },
           { x, y, width, height },
         );
       };

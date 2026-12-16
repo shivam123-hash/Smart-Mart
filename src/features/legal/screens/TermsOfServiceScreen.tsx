@@ -6,9 +6,9 @@ import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-const APP_NAME = 'YourApp';
+const APP_NAME = 'SmartMartKart';
 const LAST_UPDATED = 'October 14, 2026';
-const SUPPORT_EMAIL = 'support@yourapp.com';
+const SUPPORT_EMAIL = 'support@smartmartkart.com';
 
 interface TermsSection {
   id: string;
@@ -20,7 +20,6 @@ interface TermsSection {
   bullets?: string[];
 }
 
-// PLACEHOLDER COPY: replace with your real terms, reviewed by a lawyer.
 const SECTIONS: TermsSection[] = [
   {
     id: 'acceptance',

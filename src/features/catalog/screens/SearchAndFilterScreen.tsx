@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
 import { View, StyleSheet, ScrollView, RefreshControl, StatusBar, Animated, Dimensions, FlatList, Keyboard, TextInput as NativeTextInput } from 'react-native';
@@ -19,8 +20,23 @@ const CARD_WIDTH = (width - HORIZONTAL_PADDING * 2 - CARD_GAP) / 2;
 
 const ALL_PRODUCTS: any[] = [];
 
-const INITIAL_RECENT_SEARCHES = ['Milk', 'Apples', 'Atta', 'Detergent', 'Bread'];
+const RECENT_SEARCHES_KEY = '@smartmart/recent_searches';
 const FALLBACK_POPULAR_SEARCHES = ['Fresh Fruits', 'Dairy', 'Rice & Dal', 'Snacks', 'Oil', 'Tea'];
+
+const PRICE_BOUNDS_PAISE: Record<string, { minPrice?: number; maxPrice?: number }> = {
+  All: {},
+  'Under ₹50': { maxPrice: 4999 },
+  '₹50 - ₹150': { minPrice: 5000, maxPrice: 15000 },
+  '₹150 - ₹500': { minPrice: 15001, maxPrice: 50000 },
+  'Above ₹500': { minPrice: 50001 },
+};
+
+const SORT_QUERY_PARAM: Record<SortOption, string | undefined> = {
+  Relevance: undefined,
+  'Price: Low to High': 'price',
+  'Price: High to Low': '-price',
+  'Best Discount': '-discountPct',
+};
 
 const FILTER_CATEGORIES = ['All', 'Fruits', 'Vegetables', 'Dairy', 'Bakery', 'Beverages', 'Snacks', 'Staples', 'Frozen', 'Electronics'];
 const PRICE_RANGES = ['All', 'Under ₹50', '₹50 - ₹150', '₹150 - ₹500', 'Above ₹500'];
@@ -36,7 +52,7 @@ const SearchAndFilterScreen = ({ navigation, route }: any) => {
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [selectedPrice, setSelectedPrice] = useState('All');
   const [selectedSort, setSelectedSort] = useState<SortOption>('Relevance');
-  const [recentSearches, setRecentSearches] = useState<string[]>(INITIAL_RECENT_SEARCHES);
+  const [recentSearches, setRecentSearches] = useState<string[]>([]);
   const [popularSearches, setPopularSearches] = useState<string[]>(FALLBACK_POPULAR_SEARCHES);
   const [showFilters, setShowFilters] = useState(openFiltersParam);
   const [allProducts, setAllProducts] = useState<any[]>(ALL_PRODUCTS);
@@ -48,6 +64,15 @@ const SearchAndFilterScreen = ({ navigation, route }: any) => {
 
   useEffect(() => {
     let active = true;
+    AsyncStorage.getItem(RECENT_SEARCHES_KEY)
+      .then((raw) => {
+        if (!active || !raw) return;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          setRecentSearches(parsed.filter((item): item is string => typeof item === 'string'));
+        }
+      })
+      .catch(() => {});
     homeApi
       .getPopularSearches()
       .then((res) => {
@@ -70,13 +95,17 @@ const SearchAndFilterScreen = ({ navigation, route }: any) => {
   useEffect(() => {
     let active = true;
     const trimmed = query.trim();
+    const bounds = PRICE_BOUNDS_PAISE[selectedPrice] ?? {};
     const timer = setTimeout(() => {
       setIsLoading(true);
       setSearchError(null);
       homeApi
         .searchProducts({
-          q: trimmed.length >= 2 ? trimmed : undefined,
+          q: trimmed.length >= 1 ? trimmed : undefined,
           aisleKey: selectedCategory !== 'All' ? selectedCategory.toLowerCase() : undefined,
+          minPrice: bounds.minPrice,
+          maxPrice: bounds.maxPrice,
+          sort: SORT_QUERY_PARAM[selectedSort],
           limit: 50,
         })
         .then((res) => {
@@ -104,7 +133,7 @@ const SearchAndFilterScreen = ({ navigation, route }: any) => {
       active = false;
       clearTimeout(timer);
     };
-  }, [query, selectedCategory, retryCount]);
+  }, [query, selectedCategory, selectedPrice, selectedSort, retryCount]);
 
   // Animations
   const headerAnim = useRef(new Animated.Value(0)).current;
@@ -214,7 +243,11 @@ const SearchAndFilterScreen = ({ navigation, route }: any) => {
 
   const handleRecentPress = (text: string) => {
     setQuery(text);
-    setRecentSearches((prev) => [text, ...prev.filter((item) => item !== text)].slice(0, 8));
+    setRecentSearches((prev) => {
+      const next = [text, ...prev.filter((item) => item !== text)].slice(0, 8);
+      void AsyncStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(next)).catch(() => {});
+      return next;
+    });
     Keyboard.dismiss();
   };
 

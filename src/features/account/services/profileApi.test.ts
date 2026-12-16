@@ -54,7 +54,7 @@ describe('profileApi', () => {
       email: 'AMAN.K@Example.com',
       phoneToken: 'reg-token-123',
       currentPassword: 'Password123',
-      gender: 'Female',
+      gender: 'female' as const,
       image: 'file:///local/profile.jpg',
     };
     const updated = await profileApi.updateProfile(payload);
@@ -67,6 +67,7 @@ describe('profileApi', () => {
         email: 'aman.k@example.com',
         phoneToken: 'reg-token-123',
         currentPassword: 'Password123',
+        gender: 'female',
       }),
     });
     expect(consoleLog).toHaveBeenNthCalledWith(
@@ -76,7 +77,7 @@ describe('profileApi', () => {
     expect(consoleLog).toHaveBeenNthCalledWith(
       2,
       '[profileApi] PATCH http://49.13.70.253:9988/api/v1/auth/me',
-      { fields: ['name', 'email', 'phoneToken', 'currentPassword'] },
+      { fields: ['name', 'email', 'phoneToken', 'currentPassword', 'gender'] },
     );
   });
 

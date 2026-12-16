@@ -11,6 +11,7 @@ import { ListRowsSkeleton } from '../../../shared/components/ShimmerSkeleton';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
 import { getApiErrorMessage } from '../../../shared/api/apiClient';
 import { addressApi, type AddressView } from '../services/addressApi';
+import { getCurrentDeviceLocation } from '../../../shared/services/deviceLocation';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 
@@ -79,6 +80,9 @@ const AddressScreen = ({ navigation }: any) => {
 
   // Sheets state
   const [showCurrentLocation, setShowCurrentLocation] = useState(false);
+  const [detectedCoords, setDetectedCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [detectingLocation, setDetectingLocation] = useState(false);
+  const [locationDetectError, setLocationDetectError] = useState<string | null>(null);
   const [showDeleteSheet, setShowDeleteSheet] = useState(false);
   const [addressToDelete, setAddressToDelete] = useState<any>(null);
 
@@ -186,9 +190,29 @@ const AddressScreen = ({ navigation }: any) => {
     sectionTitleAnim,
   ]);
 
-  // Current Location Sheet animation
+  // Current Location Sheet animation & GPS fetch
   useEffect(() => {
     if (showCurrentLocation) {
+      let active = true;
+      setDetectingLocation(true);
+      setLocationDetectError(null);
+      getCurrentDeviceLocation()
+        .then((coords) => {
+          if (!active) return;
+          setDetectedCoords(coords);
+          if (!coords) {
+            setLocationDetectError('Could not read GPS location. Check permission or enter pincode manually.');
+          }
+        })
+        .catch(() => {
+          if (active) {
+            setDetectedCoords(null);
+            setLocationDetectError('Could not read GPS location.');
+          }
+        })
+        .finally(() => {
+          if (active) setDetectingLocation(false);
+        });
       Animated.parallel([
         Animated.spring(currentLocSlide, {
           toValue: 0,
@@ -695,19 +719,28 @@ const AddressScreen = ({ navigation }: any) => {
             <View style={styles.locationPreview}>
               <Icon name="map-pin" size={18} color="#258B3E" style={{ marginRight: 10 }} />
               <LocalizedText style={styles.locationPreviewText} numberOfLines={2}>
-                Detecting precise location...
+                {detectingLocation
+                  ? 'Detecting precise location...'
+                  : detectedCoords
+                    ? `GPS pinned (${detectedCoords.lat.toFixed(4)}, ${detectedCoords.lng.toFixed(4)})`
+                    : locationDetectError || 'GPS unavailable. Add address via pincode instead.'}
               </LocalizedText>
             </View>
 
             <TouchableOpacity
               style={styles.sheetConfirmBtn}
               activeOpacity={0.85}
+              disabled={detectingLocation}
               onPress={() => {
                 setShowCurrentLocation(false);
-                // You can update selected address here
+                navigation.navigate('AddEditAddressScreen', {
+                  prefillCoords: detectedCoords ?? undefined,
+                });
               }}
             >
-              <LocalizedText style={styles.sheetConfirmBtnText}>Confirm & Continue</LocalizedText>
+              <LocalizedText style={styles.sheetConfirmBtnText}>
+                {detectedCoords ? 'Confirm & Add Address' : 'Enter Address Manually'}
+              </LocalizedText>
             </TouchableOpacity>
 
             <TouchableOpacity

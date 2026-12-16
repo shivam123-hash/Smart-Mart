@@ -169,25 +169,102 @@ export interface PopularSearchesResponse {
   terms: PopularSearchTerm[];
 }
 
+export interface PublicCoupon {
+  code: string;
+  type: 'flat' | 'percent';
+  value: number;
+  minOrder: number;
+  maxDiscount: number | null;
+  description: string | null;
+  validTo: string;
+  scope: 'platform' | 'store';
+  vendorId: string | null;
+}
+
+export interface PublicSettings {
+  platformName: string;
+  supportEmail: string;
+  supportPhone: string;
+  deliveryFeePaise: number;
+  freeDeliveryThresholdPaise: number;
+  serviceRadiusKm: number;
+}
+
 export const homeApi = {
-  getStores(limit = 10): Promise<PaginatedResponse<StoreRow>> {
-    return apiClient.get<PaginatedResponse<StoreRow>>(`/stores?limit=${limit}`, {
+  getStores(
+    limit = 10,
+    coords?: { lat: number; lng: number } | null,
+  ): Promise<PaginatedResponse<StoreRow>> {
+    const qs = new URLSearchParams();
+    qs.set('limit', String(limit));
+    if (coords) {
+      qs.set('lat', String(coords.lat));
+      qs.set('lng', String(coords.lng));
+    }
+    return apiClient.get<PaginatedResponse<StoreRow>>(`/stores?${qs.toString()}`, {
       anonymous: true,
     });
   },
 
-  getMarketProducts(limit = 12, aisleKey?: string): Promise<PaginatedResponse<MarketProductRow>> {
-    const query = aisleKey
-      ? `/products?limit=${limit}&aisleKey=${encodeURIComponent(aisleKey)}`
-      : `/products?limit=${limit}`;
-    return apiClient.get<PaginatedResponse<MarketProductRow>>(query, {
-      anonymous: true,
-    });
+  getMarketProducts(
+    limit = 12,
+    aisleKey?: string,
+    coords?: { lat: number; lng: number } | null,
+  ): Promise<PaginatedResponse<MarketProductRow>> {
+    const qs = new URLSearchParams();
+    qs.set('limit', String(limit));
+    if (aisleKey) qs.set('aisleKey', aisleKey);
+    if (coords) {
+      qs.set('lat', String(coords.lat));
+      qs.set('lng', String(coords.lng));
+    }
+    return apiClient.get<PaginatedResponse<MarketProductRow>>(
+      `/products?${qs.toString()}`,
+      { anonymous: true },
+    );
+  },
+
+  getStoreProducts(
+    storeId: string,
+    params: {
+      q?: string;
+      aisleKey?: string;
+      category?: string;
+      minPrice?: number;
+      maxPrice?: number;
+      inStockOnly?: boolean;
+      sort?: string;
+      page?: number;
+      limit?: number;
+    } = {},
+  ): Promise<PaginatedResponse<MarketProductRow>> {
+    const qs = new URLSearchParams();
+    if (params.q?.trim()) qs.set('q', params.q.trim());
+    if (params.aisleKey && params.aisleKey !== 'All') {
+      qs.set('aisleKey', params.aisleKey.toLowerCase());
+    }
+    if (params.category) qs.set('category', params.category);
+    if (params.minPrice !== undefined) qs.set('minPrice', String(params.minPrice));
+    if (params.maxPrice !== undefined) qs.set('maxPrice', String(params.maxPrice));
+    if (params.inStockOnly !== undefined) qs.set('inStockOnly', String(params.inStockOnly));
+    if (params.sort) qs.set('sort', params.sort);
+    if (params.page) qs.set('page', String(params.page));
+    qs.set('limit', String(params.limit ?? 50));
+    return apiClient.get<PaginatedResponse<MarketProductRow>>(
+      `/stores/${encodeURIComponent(storeId)}/products?${qs.toString()}`,
+      { anonymous: true },
+    );
   },
 
   searchProducts(params: {
     q?: string;
     aisleKey?: string;
+    minPrice?: number;
+    maxPrice?: number;
+    inStockOnly?: boolean;
+    sort?: string;
+    lat?: number;
+    lng?: number;
     page?: number;
     limit?: number;
   }): Promise<PaginatedResponse<MarketProductRow>> {
@@ -196,12 +273,34 @@ export const homeApi = {
     if (params.aisleKey && params.aisleKey !== 'All') {
       qs.set('aisleKey', params.aisleKey.toLowerCase());
     }
+    if (params.minPrice !== undefined) qs.set('minPrice', String(params.minPrice));
+    if (params.maxPrice !== undefined) qs.set('maxPrice', String(params.maxPrice));
+    if (params.inStockOnly !== undefined) qs.set('inStockOnly', String(params.inStockOnly));
+    if (params.sort) qs.set('sort', params.sort);
+    if (params.lat !== undefined && params.lng !== undefined) {
+      qs.set('lat', String(params.lat));
+      qs.set('lng', String(params.lng));
+    }
     if (params.page) qs.set('page', String(params.page));
     qs.set('limit', String(params.limit ?? 50));
     return apiClient.get<PaginatedResponse<MarketProductRow>>(
       `/products?${qs.toString()}`,
       { anonymous: true },
     );
+  },
+
+  getPublicCoupons(vendorId?: string): Promise<PaginatedResponse<PublicCoupon>> {
+    const qs = new URLSearchParams();
+    if (vendorId) qs.set('vendorId', vendorId);
+    qs.set('limit', '20');
+    return apiClient.get<PaginatedResponse<PublicCoupon>>(
+      `/coupons?${qs.toString()}`,
+      { anonymous: true },
+    );
+  },
+
+  getPublicSettings(): Promise<PublicSettings> {
+    return apiClient.get<PublicSettings>('/settings/public', { anonymous: true });
   },
 
   getStoreCategories(storeId: string): Promise<AisleGroup[]> {

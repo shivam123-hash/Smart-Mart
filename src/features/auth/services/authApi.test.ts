@@ -180,4 +180,49 @@ describe('authApi & apiClient', () => {
     );
     expect(getAccessToken()).toBeNull();
   });
+
+  it('supports password reset OTP flow, customer-to-delivery application, and role switching', async () => {
+    setAccessToken('customer-token');
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(
+        mockJsonResponse(200, { requestId: 'reset-req-1', expiresInSec: 300 }),
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse(200, { reset: true }),
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse(201, {
+          applicationId: 'dp1',
+          status: 'pending',
+          kycStatus: 'not_started',
+          next: 'switch_to_delivery_and_submit_kyc',
+        }),
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse(200, {
+          accessToken: 'rider-access',
+          user: { id: 'u1', name: 'Aman', role: 'delivery', roles: ['customer', 'delivery'] },
+        }),
+      );
+    globalThis.fetch = fetchMock;
+
+    const reqRes = await authApi.requestPasswordResetOtp('9876543210');
+    expect(reqRes.requestId).toBe('reset-req-1');
+
+    const resetRes = await authApi.resetPassword({
+      requestId: 'reset-req-1',
+      otp: '123456',
+      newPassword: 'NewPassword123',
+    });
+    expect(resetRes.reset).toBe(true);
+
+    const riderApp = await authApi.applyToDeliver('scooter');
+    expect(riderApp.applicationId).toBe('dp1');
+    expect(riderApp.next).toBe('switch_to_delivery_and_submit_kyc');
+
+    const switched = await authApi.switchRole('delivery');
+    expect(switched.user.role).toBe('delivery');
+    expect(getAccessToken()).toBe('rider-access');
+  });
 });

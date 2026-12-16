@@ -10,11 +10,11 @@ import { getApiErrorMessage } from '../../../shared/api/apiClient';
 import { ListRowsSkeleton } from '../../../shared/components/ShimmerSkeleton';
 import { useAuth } from '../../auth/context/AuthContext';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
-import { ProductReview } from '../data/productReviews';
 import {
   mapReviewRow,
   MyProductReviewState,
   productDetailApi,
+  ProductReview,
 } from '../services/productDetailApi';
 
 const { width } = Dimensions.get('window');
@@ -135,6 +135,8 @@ const ReviewsScreen = ({ navigation, route }: any) => {
     productReviews.map(() => new Animated.Value(0)),
   ).current;
   const photoScale = useRef(new Animated.Value(0.88)).current;
+  const preloadedReviewsRef = useRef(product?.reviews);
+  preloadedReviewsRef.current = product?.reviews;
 
   useEffect(() => {
     if (!product?.id) {
@@ -142,8 +144,9 @@ const ReviewsScreen = ({ navigation, route }: any) => {
       setIsLoadingReviews(false);
       return;
     }
-    if (retryCount === 0 && reviewType === 'store' && Array.isArray(product?.reviews)) {
-      setProductReviews(product.reviews);
+    const cachedStoreReviews = preloadedReviewsRef.current;
+    if (retryCount === 0 && reviewType === 'store' && Array.isArray(cachedStoreReviews)) {
+      setProductReviews(cachedStoreReviews);
       setReviewSummary(product.summary ?? null);
       setIsLoadingReviews(false);
       setRefreshing(false);
@@ -492,7 +495,7 @@ const ReviewsScreen = ({ navigation, route }: any) => {
               style={styles.writeCommentInput}
               multiline
               numberOfLines={4}
-              maxLength={600}
+              maxLength={500}
               placeholder="Share what you liked or didn't like (optional)"
               placeholderTextColor="#9ca3af"
               value={draftComment}

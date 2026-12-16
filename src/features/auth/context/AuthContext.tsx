@@ -7,8 +7,14 @@ import React, {
   type ReactNode,
 } from 'react';
 import { setAccessToken } from '../../../shared/api/apiClient';
+import { realtimeSocket } from '../../../shared/services/realtimeSocket';
 import { devicesApi } from '../../account/services/devicesApi';
-import { authApi, type SessionUser } from '../services/authApi';
+import {
+  authApi,
+  type RiderApplicationResponse,
+  type SessionUser,
+  type VehicleType,
+} from '../services/authApi';
 
 interface AuthContextValue {
   user: SessionUser | null;
@@ -25,6 +31,8 @@ interface AuthContextValue {
   deleteAccount: (password: string) => Promise<void>;
   restore: () => Promise<SessionUser | null>;
   refreshProfile: (updatedUser?: SessionUser) => Promise<SessionUser | null>;
+  applyToDeliver: (vehicleType: VehicleType) => Promise<RiderApplicationResponse>;
+  switchRole: (role: 'customer' | 'delivery') => Promise<SessionUser>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -36,6 +44,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = useCallback(async (identifier: string, password: string) => {
     const res = await authApi.login(identifier, password);
     setUser(res.user);
+    realtimeSocket.connect(res.accessToken);
     devicesApi.syncStoredDeviceIfPresent().catch(() => {});
     return res.user;
   }, []);
@@ -49,6 +58,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }) => {
       const res = await authApi.registerCustomer(input);
       setUser(res.user);
+      realtimeSocket.connect(res.accessToken);
       return res.user;
     },
     [],
@@ -61,12 +71,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       setAccessToken(null);
     } finally {
+      realtimeSocket.disconnect();
       setUser(null);
     }
   }, []);
 
   const deleteAccount = useCallback(async (password: string) => {
     await authApi.deleteAccount(password);
+    realtimeSocket.disconnect();
     setUser(null);
   }, []);
 
@@ -75,15 +87,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const token = await authApi.refresh();
       if (!token) {
+        realtimeSocket.disconnect();
         setUser(null);
         return null;
       }
       const me = await authApi.me();
       setUser(me);
+      realtimeSocket.connect(token);
       devicesApi.syncStoredDeviceIfPresent().catch(() => {});
       return me;
     } catch {
       setAccessToken(null);
+      realtimeSocket.disconnect();
       setUser(null);
       return null;
     } finally {
@@ -106,6 +121,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const applyToDeliver = useCallback(
+    async (vehicleType: VehicleType) => {
+      const res = await authApi.applyToDeliver(vehicleType);
+      await refreshProfile();
+      return res;
+    },
+    [refreshProfile],
+  );
+
+  const switchRole = useCallback(async (role: 'customer' | 'delivery') => {
+    const res = await authApi.switchRole(role);
+    realtimeSocket.connect(res.accessToken);
+    const fullMe = await authApi.me().catch(() => res.user);
+    setUser(fullMe);
+    return fullMe;
+  }, []);
+
   const value = useMemo<AuthContextValue>(
     () => ({
       user,
@@ -117,6 +149,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       deleteAccount,
       restore,
       refreshProfile,
+      applyToDeliver,
+      switchRole,
     }),
     [
       user,
@@ -127,6 +161,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       deleteAccount,
       restore,
       refreshProfile,
+      applyToDeliver,
+      switchRole,
     ],
   );
 

@@ -11,6 +11,7 @@ import { useFeedback } from '../../../shared/components/feedback/FeedbackProvide
 import { ApiError } from '../../../shared/api/apiClient';
 import { addressApi } from '../services/addressApi';
 import { isValidPhoneNumber, isValidPincode } from '../../auth/utils/authValidation';
+import { getCurrentDeviceLocation } from '../../../shared/services/deviceLocation';
 
 const ADDRESS_TYPES = ['Home', 'Work', 'Other'];
 
@@ -19,12 +20,12 @@ const AddEditAddressScreen = ({ route, navigation }: any) => {
   const { isAuthenticated, user } = useAuth();
   const isCustomer = isAuthenticated && user?.role === 'customer';
   const { showDialog, showToast } = useFeedback();
-  const isEdit = route?.params?.mode === 'edit';
+  const isEdit = route?.params?.mode === 'edit' || Boolean(route?.params?.address?.id);
   const existing = route?.params?.address || null;
-  const raw = existing?.raw || null;
+  const raw = existing?.raw || existing || null;
+  const prefillCoords = route?.params?.prefillCoords as { lat: number; lng: number } | undefined;
 
   const [type, setType] = useState(raw?.label || existing?.type || 'Home');
-  const [name, setName] = useState(existing?.name || user?.name || '');
   const [phone, setPhone] = useState(
     (raw?.phone || existing?.phone || user?.phone || '').replace(/\D/g, '').slice(-10),
   );
@@ -33,10 +34,19 @@ const AddEditAddressScreen = ({ route, navigation }: any) => {
   const [city, setCity] = useState(raw?.city || '');
   const [stateName, setStateName] = useState(raw?.state || '');
   const [pincode, setPincode] = useState(raw?.pincode || '');
-  const [coords, setCoords] = useState<{ lat: number; lng: number }>({
-    lat: raw?.lat ?? 12.9302,
-    lng: raw?.lng ?? 77.6201,
+  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(() => {
+    if (typeof raw?.lat === 'number' && typeof raw?.lng === 'number' && (raw.lat !== 0 || raw.lng !== 0)) {
+      return { lat: raw.lat, lng: raw.lng };
+    }
+    if (raw?.location && typeof raw.location.lat === 'number' && typeof raw.location.lng === 'number') {
+      return { lat: raw.location.lat, lng: raw.location.lng };
+    }
+    if (prefillCoords && typeof prefillCoords.lat === 'number' && typeof prefillCoords.lng === 'number') {
+      return prefillCoords;
+    }
+    return null;
   });
+  const [detectingGps, setDetectingGps] = useState(false);
   const [pincodeHint, setPincodeHint] = useState('');
   const [isDefault, setIsDefault] = useState(raw?.isDefault ?? existing?.isDefault ?? false);
   const [isSaving, setIsSaving] = useState(false);
@@ -95,6 +105,21 @@ const AddEditAddressScreen = ({ route, navigation }: any) => {
     };
   }, [pincode]);
 
+  const handleUseGpsLocation = async () => {
+    setDetectingGps(true);
+    try {
+      const gps = await getCurrentDeviceLocation();
+      if (gps) {
+        setCoords(gps);
+        showToast('GPS location pinned for this address.', 'success');
+      } else {
+        showDialog('Location unavailable', 'Enable GPS permissions or enter a serviceable 6-digit pincode.');
+      }
+    } finally {
+      setDetectingGps(false);
+    }
+  };
+
   const handleSave = async () => {
     if (!isValidPhoneNumber(phone)) {
       showDialog('Check phone number', 'Enter a valid 10-digit phone number.');
@@ -124,6 +149,19 @@ const AddEditAddressScreen = ({ route, navigation }: any) => {
 
     setIsSaving(true);
     try {
+      let resolvedCoords = coords;
+      if (!resolvedCoords) {
+        resolvedCoords = await getCurrentDeviceLocation();
+      }
+      if (!resolvedCoords) {
+        setIsSaving(false);
+        showDialog(
+          'Location needed',
+          'Please verify a serviceable 6-digit pincode or tap "Pin Current GPS Location" so delivery distance can be calculated.',
+        );
+        return;
+      }
+
       const payload = {
         label: type,
         line1: addressLine.trim(),
@@ -131,8 +169,8 @@ const AddEditAddressScreen = ({ route, navigation }: any) => {
         city: city.trim(),
         ...(stateName.trim() ? { state: stateName.trim() } : {}),
         pincode: pincode.trim(),
-        lat: coords.lat,
-        lng: coords.lng,
+        lat: resolvedCoords.lat,
+        lng: resolvedCoords.lng,
         phone: phone.trim(),
         isDefault,
       };
@@ -230,19 +268,6 @@ const AddEditAddressScreen = ({ route, navigation }: any) => {
               ))}
             </View>
 
-            {/* Full Name */}
-            <LocalizedText style={styles.label}>Full Name</LocalizedText>
-            <View style={styles.inputWrapper}>
-              <Icon name="user" size={18} color="#9e9e9e" style={styles.inputIcon} />
-              <LocalizedTextInput
-                style={styles.input}
-                placeholder="Enter full name"
-                placeholderTextColor="#9e9e9e"
-                value={name}
-                onChangeText={setName}
-              />
-            </View>
-
             {/* Phone */}
             <LocalizedText style={styles.label}>10-Digit Phone Number</LocalizedText>
             <View style={styles.inputWrapper}>
@@ -304,6 +329,22 @@ const AddEditAddressScreen = ({ route, navigation }: any) => {
             {pincodeHint ? (
               <LocalizedText style={styles.pincodeHint}>{pincodeHint}</LocalizedText>
             ) : null}
+
+            <TouchableOpacity
+              style={styles.gpsButton}
+              activeOpacity={0.8}
+              onPress={handleUseGpsLocation}
+              disabled={detectingGps}
+            >
+              <Icon name="navigation" size={15} color="#258B3E" />
+              <LocalizedText style={styles.gpsButtonText}>
+                {detectingGps
+                  ? 'Detecting GPS location...'
+                  : coords
+                    ? `GPS pinned (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})`
+                    : 'Pin Current GPS Location'}
+              </LocalizedText>
+            </TouchableOpacity>
 
             {/* City */}
             <LocalizedText style={styles.label}>City</LocalizedText>
@@ -524,6 +565,24 @@ const styles = StyleSheet.create({
     color: '#258B3E',
     marginTop: 4,
     marginBottom: 4,
+  },
+  gpsButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 8,
+    marginBottom: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    backgroundColor: '#eef8f0',
+    borderWidth: 1,
+    borderColor: '#cfe8d5',
+  },
+  gpsButtonText: {
+    fontSize: 13,
+    fontFamily: 'Poppins-SemiBold',
+    color: '#1b6d30',
   },
 });
 

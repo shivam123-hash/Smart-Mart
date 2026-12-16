@@ -201,16 +201,32 @@ const DeliveryVehicleDocumentsScreen = ({ navigation }: { navigation: any }) => 
     });
   }
 
+  const uploadPhotoPairWithS3Fallback = async (
+    frontKind: KycDocumentKind,
+    backKind: KycDocumentKind,
+    front?: PickedPhoto | null,
+    back?: PickedPhoto | null,
+  ): Promise<'uploaded' | 's3_unavailable'> => {
+    try {
+      if (front) await uploadPhoto(frontKind, front);
+      if (back) await uploadPhoto(backKind, back);
+      return 'uploaded';
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 503) {
+        return 's3_unavailable';
+      }
+      throw error;
+    }
+  };
+
   const handleSaveSingleDoc = async () => {
     if (!activeDocModal) return;
     const photos = docPhotos[activeDocModal];
-    if (!photos.front || !photos.back) {
-      showDialog('Photos required', 'Please upload both Front and Back photos of this document.');
-      return;
-    }
 
     setSavingDocument(true);
     try {
+      let uploadState: 'uploaded' | 's3_unavailable' | 'skipped' = 'skipped';
+
       if (activeDocModal === 'aadhaar') {
         const clean = aadhaarNumber.replace(/\s+/g, '');
         if (!/^\d{12}$/.test(clean)) {
@@ -218,8 +234,13 @@ const DeliveryVehicleDocumentsScreen = ({ navigation }: { navigation: any }) => 
           return;
         }
         setAadhaarNumber(clean);
-        await uploadPhoto('aadhaar', photos.front);
-        await uploadPhoto('aadhaar', photos.back);
+        if (photos.front || photos.back) {
+          if (!photos.front || !photos.back) {
+            showDialog('Photos required', 'Please upload both Front and Back photos of this document.');
+            return;
+          }
+          uploadState = await uploadPhotoPairWithS3Fallback('aadhaar', 'aadhaar', photos.front, photos.back);
+        }
       } else if (activeDocModal === 'pan') {
         const clean = panNumber.replace(/\s+/g, '').toUpperCase();
         if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(clean)) {
@@ -227,8 +248,13 @@ const DeliveryVehicleDocumentsScreen = ({ navigation }: { navigation: any }) => 
           return;
         }
         setPanNumber(clean);
-        await uploadPhoto('pan', photos.front);
-        await uploadPhoto('pan', photos.back);
+        if (photos.front || photos.back) {
+          if (!photos.front || !photos.back) {
+            showDialog('Photos required', 'Please upload both Front and Back photos of this document.');
+            return;
+          }
+          uploadState = await uploadPhotoPairWithS3Fallback('pan', 'pan', photos.front, photos.back);
+        }
       } else if (activeDocModal === 'driving_licence') {
         const clean = drivingLicenceNumber.replace(/\s+/g, '').toUpperCase();
         if (!/^[A-Z0-9]{8,20}$/.test(clean)) {
@@ -236,8 +262,18 @@ const DeliveryVehicleDocumentsScreen = ({ navigation }: { navigation: any }) => 
           return;
         }
         setDrivingLicenceNumber(clean);
-        await uploadPhoto('driving_licence', photos.front);
-        await uploadPhoto('driving_licence', photos.back);
+        if (photos.front || photos.back) {
+          if (!photos.front || !photos.back) {
+            showDialog('Photos required', 'Please upload both Front and Back photos of this document.');
+            return;
+          }
+          uploadState = await uploadPhotoPairWithS3Fallback(
+            'driving_licence',
+            'driving_licence',
+            photos.front,
+            photos.back,
+          );
+        }
       } else if (activeDocModal === 'vehicle') {
         if (!plateNumber.trim() || !rcNumber.trim() || !insurancePolicyNo.trim() || !insuranceExpiry.trim()) {
           showDialog(
@@ -246,17 +282,34 @@ const DeliveryVehicleDocumentsScreen = ({ navigation }: { navigation: any }) => 
           );
           return;
         }
-        await uploadPhoto('vehicle_rc', photos.front);
-        await uploadPhoto('vehicle_insurance', photos.back);
+        const updatedVehicleKyc = await deliveryApi.updateVehicle({
+          vehicleRegistrationNumber: plateNumber.trim(),
+          vehicleRcNumber: rcNumber.trim(),
+          vehicleInsurancePolicyNumber: insurancePolicyNo.trim(),
+          vehicleInsuranceExpiresOn: insuranceExpiry.trim(),
+        });
+        setKyc(updatedVehicleKyc);
+        if (photos.front || photos.back) {
+          uploadState = await uploadPhotoPairWithS3Fallback(
+            'vehicle_rc',
+            'vehicle_insurance',
+            photos.front,
+            photos.back,
+          );
+        }
       }
 
       setSavedDraftDocs((prev) => ({ ...prev, [activeDocModal]: true }));
       setActiveDocModal(null);
-      showToast('Document saved', 'success');
+      if (uploadState === 's3_unavailable') {
+        showToast('Document details saved. Photo storage is unavailable on server (HTTP 503).', 'info');
+      } else {
+        showToast('Document saved', 'success');
+      }
     } catch (error) {
       showDialog(
-        'Document upload failed',
-        getApiErrorMessage(error, 'Unable to upload this document. Please try again.'),
+        'Document save failed',
+        getApiErrorMessage(error, 'Unable to save this document. Please try again.'),
       );
     } finally {
       setSavingDocument(false);

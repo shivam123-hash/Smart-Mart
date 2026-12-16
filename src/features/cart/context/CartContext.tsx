@@ -54,6 +54,7 @@ interface CartContextValue {
   updateQuantity: (id: string, delta: number) => void;
   removeProduct: (id: string) => void;
   clearCart: () => void;
+  parkCart: () => Promise<boolean>;
   refreshCart: (vendorId?: string, notifyError?: boolean) => Promise<boolean>;
 }
 
@@ -89,11 +90,13 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
   const feedbackRef = useRef(feedback);
   feedbackRef.current = feedback;
   const showToast = useCallback(
-    (...args: Parameters<typeof feedback.showToast>) => feedbackRef.current.showToast(...args),
+    (message: string, kind?: 'success' | 'error' | 'info') =>
+      feedbackRef.current.showToast(message, kind),
     [],
   );
   const showDialog = useCallback(
-    (...args: Parameters<typeof feedback.showDialog>) => feedbackRef.current.showDialog(...args),
+    (title: string, message: string, actionLabel?: string) =>
+      feedbackRef.current.showDialog(title, message, actionLabel),
     [],
   );
 
@@ -514,6 +517,24 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
     })();
   }, [applyCartView, isCustomer, showToast]);
 
+  const parkCart = useCallback(async () => {
+    if (!isCustomer) {
+      return false;
+    }
+    const seq = ++mutationSeq.current;
+    try {
+      const result = await cartApi.parkCart(vendorId ?? undefined);
+      if (seq === mutationSeq.current) {
+        applyCartView(result.cart);
+      }
+      showToast('Basket saved for later.', 'success');
+      return true;
+    } catch (error) {
+      showToast(getApiErrorMessage(error, 'Unable to save basket for later.'), 'error');
+      return false;
+    }
+  }, [applyCartView, isCustomer, showToast, vendorId]);
+
   const itemCount = useMemo(
     () => items.reduce((total, item) => total + item.quantity, 0),
     [items],
@@ -537,6 +558,7 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
       updateQuantity,
       removeProduct,
       clearCart,
+      parkCart,
       refreshCart,
     }),
     [
@@ -554,6 +576,7 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
       updateQuantity,
       removeProduct,
       clearCart,
+      parkCart,
       refreshCart,
     ],
   );

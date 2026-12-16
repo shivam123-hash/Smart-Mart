@@ -76,25 +76,39 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
     let active = true;
     setLoadingProducts(true);
     setProductsError(null);
+    if (!shop.id) {
+      setShopProducts([]);
+      setLoadingProducts(false);
+      setRefreshing(false);
+      return () => {
+        active = false;
+      };
+    }
+
     homeApi
-      .getMarketProducts(50)
+      .getStoreProducts(shop.id, { limit: 50 })
       .then((res) => {
         if (!active) return;
-        const rows = (res.data || []).filter((p) =>
-          shop.id ? p.store?.id === shop.id : true,
-        );
+        const rows = res.data || [];
         const mapped = rows.map((p) => {
           const images = resolveProductImages(p.images);
           return {
             id: p.id,
             name: p.name,
-            size: p.unit,
+            size: `${p.unitValue ?? 1} ${p.unit}`.trim(),
             price: formatPaiseToRupees(p.price),
             originalPrice: formatPaiseToRupees(p.mrp),
             discountPct: p.discountPct,
+            inStock: p.inStock,
+            availableQty: p.availableQty,
             image: images[0],
             images,
-            store: p.store,
+            store: p.store ?? {
+              id: shop.id,
+              slug: shop.slug ?? '',
+              storeName: shopName,
+              distanceKm: shop.distanceKm ?? null,
+            },
           };
         });
         setShopProducts(mapped);
@@ -113,7 +127,7 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
     return () => {
       active = false;
     };
-  }, [shop.id, productRetry]);
+  }, [shop.id, shop.slug, shop.distanceKm, shopName, productRetry]);
 
   const entranceAnims = useRef(
     Array.from({ length: 12 }, () => new Animated.Value(0)),

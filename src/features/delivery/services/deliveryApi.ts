@@ -19,6 +19,8 @@ export interface DeliveryRiderProfile {
   vendorId: string | null;
   vehicleType: string;
   status: string;
+  kycStatus?: string;
+  canGoOnline?: boolean;
   isOnline: boolean;
   isAvailable: boolean;
   rating: number;
@@ -35,6 +37,13 @@ export interface Waypoint {
   address: string;
   lat: number | null;
   lng: number | null;
+}
+
+export interface DeliveryOfferDetail extends DeliveryOffer {
+  pickFeePaise?: number;
+  walletBalancePaise?: number;
+  canAfford?: boolean;
+  shortfallPaise?: number;
 }
 
 export interface DeliveryOffer {
@@ -252,6 +261,13 @@ export const deliveryApi = {
 
   getOffers(): Promise<DeliveryOffer[]> {
     return withApiLog('GET /delivery/offers', apiClient.get<DeliveryOffer[]>('/delivery/offers'));
+  },
+
+  getOfferDetail(offerId: string): Promise<DeliveryOfferDetail> {
+    return withApiLog(
+      `GET /delivery/offers/${offerId}`,
+      apiClient.get<DeliveryOfferDetail>(`/delivery/offers/${encodeURIComponent(offerId)}`),
+    );
   },
 
   acceptOffer(offerId: string): Promise<{

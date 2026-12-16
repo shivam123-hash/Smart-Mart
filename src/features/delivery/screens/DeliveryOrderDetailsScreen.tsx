@@ -68,6 +68,13 @@ const ORDER_STAGES = [
 
 // Order items come from route.params.order.items when available.
 
+const FAIL_REASONS = [
+  'Customer unreachable',
+  'Wrong or incomplete address',
+  'Customer refused order',
+  'Unsafe delivery area',
+];
+
 const DeliveryOrderDetailsScreen = ({
   navigation,
   route,
@@ -84,8 +91,12 @@ const DeliveryOrderDetailsScreen = ({
   );
   const [updatingStage, setUpdatingStage] = useState(false);
   const [showOtpModal, setShowOtpModal] = useState(false);
+  const [showFailModal, setShowFailModal] = useState(false);
+  const [selectedFailReason, setSelectedFailReason] = useState(FAIL_REASONS[0]);
+  const [customFailReason, setCustomFailReason] = useState('');
   const [deliveryOtp, setDeliveryOtp] = useState('');
   const [proofPhoto, setProofPhoto] = useState<{ uri: string; type: string; fileSize: number } | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const headerAnim = useRef(new Animated.Value(0)).current;
   const summaryAnim = useRef(new Animated.Value(0)).current;
   const routeAnim = useRef(new Animated.Value(0)).current;
@@ -198,7 +209,7 @@ const DeliveryOrderDetailsScreen = ({
     }
     const backendId = order?.backendOrderId;
     if (!backendId) {
-      setCurrentStage((stage) => stage + 1);
+      showDialog('Live order required', 'Accept a live delivery offer to update order status.');
       return;
     }
 
@@ -293,12 +304,22 @@ const DeliveryOrderDetailsScreen = ({
     }
   };
 
-  const handleFailDelivery = async () => {
+  const handleFailDelivery = () => {
     const backendId = order?.backendOrderId;
     if (!backendId || updatingStage) return;
+    setSelectedFailReason(FAIL_REASONS[0]);
+    setCustomFailReason('');
+    setShowFailModal(true);
+  };
+
+  const confirmFailDelivery = async () => {
+    const backendId = order?.backendOrderId;
+    const reasonText = customFailReason.trim() || selectedFailReason;
+    if (!backendId || updatingStage || !reasonText) return;
     setUpdatingStage(true);
     try {
-      await deliveryApi.failOrder(backendId, 'Customer unreachable');
+      await deliveryApi.failOrder(backendId, reasonText);
+      setShowFailModal(false);
       showToast('Delivery marked as failed', 'info');
       navigation.goBack();
     } catch (error) {
@@ -330,8 +351,6 @@ const DeliveryOrderDetailsScreen = ({
           : 'Delivery complete';
   const primaryIcon =
     currentStage === 0 ? 'package' : currentStage === 1 ? 'navigation' : 'check';
-
-  const [refreshing, setRefreshing] = useState(false);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -904,6 +923,107 @@ const DeliveryOrderDetailsScreen = ({
             </View>
           </View>
         </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      <Modal
+        transparent
+        visible={showFailModal}
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => setShowFailModal(false)}
+      >
+        <KeyboardAvoidingView
+          style={{ flex: 1 }}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+          <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 24 }}>
+            <View style={{ backgroundColor: '#ffffff', borderRadius: 20, padding: 20 }}>
+              <LocalizedText style={{ fontSize: 17, fontWeight: '700', color: '#1a1a1a' }}>
+                Report Failed Delivery
+              </LocalizedText>
+              <LocalizedText style={{ fontSize: 13, color: '#6b7280', marginTop: 6, marginBottom: 12 }}>
+                Select a reason or enter details below.
+              </LocalizedText>
+              {FAIL_REASONS.map((reason) => {
+                const selected = selectedFailReason === reason && !customFailReason.trim();
+                return (
+                  <TouchableOpacity
+                    key={reason}
+                    onPress={() => {
+                      setSelectedFailReason(reason);
+                      setCustomFailReason('');
+                    }}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      paddingVertical: 10,
+                      paddingHorizontal: 12,
+                      borderRadius: 10,
+                      marginBottom: 6,
+                      borderWidth: 1,
+                      borderColor: selected ? '#258B3E' : '#e5e7eb',
+                      backgroundColor: selected ? '#eef8f0' : '#ffffff',
+                    }}
+                  >
+                    <Icon
+                      name={selected ? 'check-circle' : 'circle'}
+                      size={16}
+                      color={selected ? '#258B3E' : '#9ca3af'}
+                      style={{ marginRight: 8 }}
+                    />
+                    <LocalizedText style={{ fontSize: 13, color: '#1f2937' }}>{reason}</LocalizedText>
+                  </TouchableOpacity>
+                );
+              })}
+              <LocalizedTextInput
+                style={{
+                  borderWidth: 1,
+                  borderColor: '#d1d5db',
+                  borderRadius: 12,
+                  paddingHorizontal: 12,
+                  paddingVertical: 10,
+                  fontSize: 13,
+                  marginTop: 6,
+                  color: '#111827',
+                }}
+                placeholder="Or enter a custom reason..."
+                placeholderTextColor="#9ca3af"
+                value={customFailReason}
+                onChangeText={setCustomFailReason}
+              />
+              <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
+                <TouchableOpacity
+                  style={{
+                    flex: 1,
+                    paddingVertical: 12,
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    borderColor: '#d1d5db',
+                    alignItems: 'center',
+                  }}
+                  onPress={() => setShowFailModal(false)}
+                >
+                  <LocalizedText style={{ color: '#4b5563', fontWeight: '600' }}>Cancel</LocalizedText>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={{
+                    flex: 1,
+                    paddingVertical: 12,
+                    borderRadius: 12,
+                    backgroundColor: '#dc2626',
+                    alignItems: 'center',
+                  }}
+                  disabled={updatingStage}
+                  onPress={confirmFailDelivery}
+                >
+                  <LocalizedText style={{ color: '#ffffff', fontWeight: '700' }}>
+                    {updatingStage ? 'Submitting...' : 'Submit'}
+                  </LocalizedText>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
         </KeyboardAvoidingView>
       </Modal>
     </View>

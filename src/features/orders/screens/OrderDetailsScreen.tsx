@@ -148,6 +148,7 @@ const OrderDetailsScreen = ({ route, navigation }: any) => {
         if (detail?.pricing) {
             return {
                 itemTotal: detail.pricing.itemsSubtotal / 100,
+                discount: (detail.pricing.discount ?? 0) / 100,
                 deliveryFee: detail.pricing.deliveryFee / 100,
                 tax: detail.pricing.taxes / 100,
                 grandTotal: detail.pricing.grandTotal / 100,
@@ -156,7 +157,7 @@ const OrderDetailsScreen = ({ route, navigation }: any) => {
         const itemTotal = items.reduce((sum, i) => sum + toNumber(i.price) * i.qty, 0);
         const deliveryFee = Number(order.deliveryFee) || 0;
         const tax = Number(order.tax) || 0;
-        return { itemTotal, deliveryFee, tax, grandTotal: itemTotal + deliveryFee + tax };
+        return { itemTotal, discount: 0, deliveryFee, tax, grandTotal: itemTotal + deliveryFee + tax };
     }, [detail, items, order.deliveryFee, order.tax]);
 
     const [showRate, setShowRate] = useState(false);
@@ -207,7 +208,7 @@ const OrderDetailsScreen = ({ route, navigation }: any) => {
         ],
     });
 
-    const handleSubmitRating = async (stars: number, reviewText: string) => {
+    const handleSubmitRating = async (stars: number, reviewText: string, riderStars?: number) => {
         if (!isCustomer || !targetOrderId) {
             setRated(stars);
             setShowRate(false);
@@ -216,6 +217,7 @@ const OrderDetailsScreen = ({ route, navigation }: any) => {
         try {
             await ordersApi.rateOrder(targetOrderId, {
                 storeRating: stars,
+                riderRating: riderStars,
                 comment: reviewText.trim() || undefined,
             });
             setRated(stars);
@@ -414,6 +416,12 @@ const OrderDetailsScreen = ({ route, navigation }: any) => {
                             <LocalizedText style={styles.billLabel}>Item Total</LocalizedText>
                             <LocalizedText style={styles.billValue}>{money(bill.itemTotal)}</LocalizedText>
                         </View>
+                        {bill.discount > 0 && (
+                            <View style={styles.billRow}>
+                                <LocalizedText style={styles.billLabel}>Discount</LocalizedText>
+                                <LocalizedText style={[styles.billValue, { color: '#258B3E' }]}>−{money(bill.discount)}</LocalizedText>
+                            </View>
+                        )}
                         <View style={styles.billRow}>
                             <LocalizedText style={styles.billLabel}>Delivery Fee</LocalizedText>
                             <LocalizedText style={styles.billValue}>{money(bill.deliveryFee)}</LocalizedText>
@@ -502,7 +510,12 @@ const OrderDetailsScreen = ({ route, navigation }: any) => {
                     <TouchableOpacity
                         style={styles.helpCard}
                         activeOpacity={0.85}
-                        onPress={() => navigation.navigate('LiveChatScreen', { orderId: order.id })}
+                        onPress={() =>
+                            navigation.navigate('LiveChatScreen', {
+                                orderId: targetOrderId,
+                                orderNo: order.id,
+                            })
+                        }
                     >
                         <Icon name="headphones" size={20} color="#258B3E" style={{ marginRight: 12 }} />
                         <View style={{ flex: 1 }}>

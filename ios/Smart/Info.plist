@@ -38,7 +38,7 @@
 		<true/>
 	</dict>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string></string>
+	<string>SmartMartKart uses your location to show nearby stores, pin delivery addresses, and match nearby delivery jobs.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Smart Mart uses Face ID to unlock the app when biometric lock is enabled.</string>
 	<key>RCTNewArchEnabled</key>

@@ -105,12 +105,16 @@ export const notificationsApi = {
     page?: number;
     limit?: number;
     unreadOnly?: boolean;
+    category?: 'order' | 'offer' | 'system';
   }): Promise<PaginatedNotifications> {
     const query = new URLSearchParams();
     if (params?.page) query.set('page', String(params.page));
     if (params?.limit) query.set('limit', String(params.limit));
     if (params?.unreadOnly !== undefined) {
       query.set('unreadOnly', params.unreadOnly ? 'true' : 'false');
+    }
+    if (params?.category) {
+      query.set('category', params.category);
     }
     const qs = query.toString();
     return apiClient.get<PaginatedNotifications>(`/notifications${qs ? `?${qs}` : ''}`);

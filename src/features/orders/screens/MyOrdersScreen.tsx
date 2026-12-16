@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
-import { View, StyleSheet, ScrollView, StatusBar, Animated, Image, FlatList, Modal, TouchableWithoutFeedback, Dimensions, RefreshControl, KeyboardAvoidingView, Platform, ActivityIndicator } from 'react-native';
+import { View, StyleSheet, ScrollView, StatusBar, Animated, Image, FlatList, Modal, TouchableWithoutFeedback, Dimensions, RefreshControl, KeyboardAvoidingView, Platform } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
@@ -69,6 +69,7 @@ const MyOrdersScreen = ({ navigation }: any) => {
   const [showReorderSheet, setShowReorderSheet] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<any>(null);
   const [rating, setRating] = useState(0);
+  const [riderRating, setRiderRating] = useState(0);
   const [review, setReview] = useState('');
   const [submittingRating, setSubmittingRating] = useState(false);
   const [reorderItems, setReorderItems] = useState<any[]>(DEFAULT_REORDER_ITEMS);
@@ -260,8 +261,10 @@ const MyOrdersScreen = ({ navigation }: any) => {
     try {
       await ordersApi.rateOrder(targetOrderId, {
         storeRating: rating,
+        riderRating: riderRating > 0 ? riderRating : undefined,
         comment: review.trim() || undefined,
       });
+      setRiderRating(0);
       showToast('Thanks for rating your order!', 'success');
       setShowRateSheet(false);
     } catch (error) {
@@ -454,7 +457,19 @@ const MyOrdersScreen = ({ navigation }: any) => {
             <View style={styles.starsRow}>
               {[1, 2, 3, 4, 5].map((star) => (
                 <TouchableOpacity key={star} onPress={() => setRating(star)} activeOpacity={0.7}>
-                  <Icon name="star" size={36} color={star <= rating ? '#FFB800' : '#e0e0e0'} style={{ marginHorizontal: 6 }} />
+                  <Icon name="star" size={34} color={star <= rating ? '#FFB800' : '#e0e0e0'} style={{ marginHorizontal: 6 }} />
+                </TouchableOpacity>
+              ))}
+            </View>
+            <LocalizedText style={styles.sheetSubtitle}>Delivery partner (optional)</LocalizedText>
+            <View style={styles.starsRow}>
+              {[1, 2, 3, 4, 5].map((star) => (
+                <TouchableOpacity
+                  key={star}
+                  onPress={() => setRiderRating((prev) => (prev === star ? 0 : star))}
+                  activeOpacity={0.7}
+                >
+                  <Icon name="star" size={28} color={star <= riderRating ? '#258B3E' : '#e0e0e0'} style={{ marginHorizontal: 6 }} />
                 </TouchableOpacity>
               ))}
             </View>

@@ -6,7 +6,7 @@ import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacit
 import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { supportApi } from '../services/supportApi';
+import { supportApi, SupportIssueType, SupportTicket, SupportTicketSummary } from '../services/supportApi';
 
 interface Message {
   id: string;
@@ -15,7 +15,18 @@ interface Message {
   time: string;
 }
 
-const AGENT_NAME = 'Support Team';
+const ISSUE_TYPES: { id: SupportIssueType; label: string }[] = [
+  { id: 'late', label: 'Late Order' },
+  { id: 'missing_item', label: 'Missing Item' },
+  { id: 'damaged', label: 'Damaged' },
+  { id: 'delivery_failed', label: 'Delivery' },
+  { id: 'payment', label: 'Payment' },
+  { id: 'refund_request', label: 'Refund' },
+  { id: 'other', label: 'Other' },
+];
+
+const isMongoObjectId = (value: string | undefined): value is string =>
+  Boolean(value && /^[0-9a-fA-F]{24}$/.test(value));
 
 const QUICK_REPLIES = [
   'Where is my order?',
@@ -163,6 +174,8 @@ const TypingIndicator = () => {
 
 /* ------------------------------ SCREEN ------------------------------ */
 
+const AGENT_NAME = 'Support Team';
+
 const LiveChatScreen = ({ navigation, route }: any) => {
   const insets = useSafeAreaInsets();
   const scrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
@@ -170,6 +183,9 @@ const LiveChatScreen = ({ navigation, route }: any) => {
     typeof route?.params?.ticketId === 'string' ? route.params.ticketId : null;
   const orderIdParam =
     typeof route?.params?.orderId === 'string' ? route.params.orderId : undefined;
+  const orderNoParam =
+    typeof route?.params?.orderNo === 'string' ? route.params.orderNo : undefined;
+  const validOrderObjectId = isMongoObjectId(orderIdParam) ? orderIdParam : undefined;
 
   const [messages, setMessages] = useState<Message[]>([
     {
@@ -183,6 +199,8 @@ const LiveChatScreen = ({ navigation, route }: any) => {
   const [isTyping, setIsTyping] = useState(false);
   const [showQuick, setShowQuick] = useState(true);
   const [ticketId, setTicketId] = useState<string | null>(initialTicketId);
+  const [issueType, setIssueType] = useState<SupportIssueType>(validOrderObjectId ? 'late' : 'other');
+  const [recentTickets, setRecentTickets] = useState<SupportTicketSummary[]>([]);
   const [isSending, setIsSending] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -245,46 +263,57 @@ const LiveChatScreen = ({ navigation, route }: any) => {
     };
   }, [bodyAnim, headerAnim, inputAnim, liveDot, quickAnim]);
 
-  useEffect(() => {
-    if (!initialTicketId) return;
+  const applyTicketHistory = (ticket: SupportTicket) => {
+    const history: Message[] = [
+      {
+        id: 'ticket-description',
+        from: 'user',
+        text: ticket.description,
+        time: new Date(ticket.createdAt ?? Date.now()).toLocaleTimeString([], {
+          hour: 'numeric',
+          minute: '2-digit',
+        }),
+      },
+      ...ticket.messages.map((message, index) => ({
+        id: `ticket-message-${index}`,
+        from: message.byRole === 'customer' ? ('user' as const) : ('agent' as const),
+        text: message.body,
+        time: new Date(message.at).toLocaleTimeString([], {
+          hour: 'numeric',
+          minute: '2-digit',
+        }),
+      })),
+    ];
+    setTicketId(ticket.id);
+    setIssueType(ticket.type);
+    setMessages((current) => [...current.slice(0, 1), ...history]);
+    setShowQuick(false);
+  };
 
+  useEffect(() => {
     let active = true;
-    supportApi
-      .getTicket(initialTicketId)
-      .then((ticket) => {
-        if (!active) return;
-        const history: Message[] = [
-          {
-            id: 'ticket-description',
-            from: 'user',
-            text: ticket.description,
-            time: new Date(ticket.createdAt ?? Date.now()).toLocaleTimeString([], {
-              hour: 'numeric',
-              minute: '2-digit',
-            }),
-          },
-          ...ticket.messages.map((message, index) => ({
-            id: `ticket-message-${index}`,
-            from: message.byRole === 'customer' ? ('user' as const) : ('agent' as const),
-            text: message.body,
-            time: new Date(message.at).toLocaleTimeString([], {
-              hour: 'numeric',
-              minute: '2-digit',
-            }),
-          })),
-        ];
-        setTicketId(ticket.id);
-        setMessages((current) => [...current.slice(0, 1), ...history]);
-        setShowQuick(false);
-      })
-      .catch((error: unknown) => {
-        if (active) {
-          Alert.alert(
-            'Could not load conversation',
-            error instanceof Error ? error.message : 'Please try again.',
-          );
-        }
-      });
+    if (initialTicketId) {
+      supportApi
+        .getTicket(initialTicketId)
+        .then((ticket) => {
+          if (active) applyTicketHistory(ticket);
+        })
+        .catch((error: unknown) => {
+          if (active) {
+            Alert.alert(
+              'Could not load conversation',
+              error instanceof Error ? error.message : 'Please try again.',
+            );
+          }
+        });
+    } else {
+      supportApi
+        .listTickets(1, 5)
+        .then((res) => {
+          if (active) setRecentTickets(res.data ?? []);
+        })
+        .catch(() => {});
+    }
 
     return () => {
       active = false;
@@ -325,10 +354,14 @@ const LiveChatScreen = ({ navigation, route }: any) => {
       const ticket = ticketId
         ? await supportApi.addMessage(ticketId, trimmed)
         : await supportApi.createTicket({
-            type: 'other',
-            subject: orderIdParam ? `Support for order ${orderIdParam}` : 'Customer support chat',
+            type: issueType,
+            subject: orderNoParam
+              ? `Support for order ${orderNoParam}`
+              : orderIdParam
+                ? `Support for order ${orderIdParam}`
+                : 'Customer support chat',
             description: trimmed,
-            ...(orderIdParam ? { orderId: orderIdParam } : {}),
+            ...(validOrderObjectId ? { orderId: validOrderObjectId } : {}),
           });
       setTicketId(ticket.id);
       setInput('');
@@ -425,6 +458,7 @@ const LiveChatScreen = ({ navigation, route }: any) => {
                   setRefreshing(true);
                   supportApi
                     .getTicket(id)
+                    .then((ticket) => applyTicketHistory(ticket))
                     .catch(() => {})
                     .finally(() => setRefreshing(false));
                 }}
@@ -438,6 +472,51 @@ const LiveChatScreen = ({ navigation, route }: any) => {
             <View style={styles.dayBadge}>
               <LocalizedText style={styles.dayBadgeText}>Today</LocalizedText>
             </View>
+
+            {!ticketId ? (
+              <View style={styles.issueSection}>
+                <LocalizedText style={styles.issueSectionTitle}>Topic</LocalizedText>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.issueChipsRow}>
+                  {ISSUE_TYPES.map((t) => {
+                    const selected = issueType === t.id;
+                    return (
+                      <TouchableOpacity
+                        key={t.id}
+                        style={[styles.issueChip, selected && styles.issueChipActive]}
+                        onPress={() => setIssueType(t.id)}
+                      >
+                        <LocalizedText style={[styles.issueChipText, selected && styles.issueChipTextActive]}>
+                          {t.label}
+                        </LocalizedText>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+                {recentTickets.length > 0 ? (
+                  <>
+                    <LocalizedText style={styles.issueSectionTitle}>Recent tickets</LocalizedText>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.issueChipsRow}>
+                      {recentTickets.map((t) => (
+                        <TouchableOpacity
+                          key={t.id}
+                          style={styles.ticketPill}
+                          onPress={() => {
+                            supportApi
+                              .getTicket(t.id)
+                              .then((full) => applyTicketHistory(full))
+                              .catch(() => {});
+                          }}
+                        >
+                          <LocalizedText style={styles.ticketPillText} numberOfLines={1}>
+                            {`${t.code} · ${t.status.replace('_', ' ')}`}
+                          </LocalizedText>
+                        </TouchableOpacity>
+                      ))}
+                    </ScrollView>
+                  </>
+                ) : null}
+              </View>
+            ) : null}
 
             {messages.map((m) => (
               <MessageBubble key={m.id} message={m} />
@@ -757,6 +836,53 @@ const styles = StyleSheet.create({
     backgroundColor: '#c8e6d0',
     shadowOpacity: 0,
     elevation: 0,
+  },
+  issueSection: {
+    marginBottom: 12,
+  },
+  issueSectionTitle: {
+    fontSize: 12,
+    fontFamily: 'Poppins-SemiBold',
+    color: '#6b7280',
+    marginBottom: 6,
+  },
+  issueChipsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 10,
+  },
+  issueChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: '#d9e5dc',
+    backgroundColor: '#ffffff',
+  },
+  issueChipActive: {
+    backgroundColor: '#258B3E',
+    borderColor: '#258B3E',
+  },
+  issueChipText: {
+    fontSize: 12,
+    fontFamily: 'Poppins-Medium',
+    color: '#4c5950',
+  },
+  issueChipTextActive: {
+    color: '#ffffff',
+  },
+  ticketPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: '#eef8f0',
+    borderWidth: 1,
+    borderColor: '#cfe8d5',
+  },
+  ticketPillText: {
+    fontSize: 12,
+    fontFamily: 'Poppins-Medium',
+    color: '#1b6d30',
   },
 });
 

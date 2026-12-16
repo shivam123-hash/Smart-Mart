@@ -11,12 +11,14 @@ const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 interface Props {
   visible: boolean;
   onClose: () => void;
-  onSubmit: (rating: number, review: string) => void;
+  onSubmit: (rating: number, review: string, riderRating?: number) => void;
+  showRiderRating?: boolean;
 }
 
-const RateOrderSheet = ({ visible, onClose, onSubmit }: Props) => {
+const RateOrderSheet = ({ visible, onClose, onSubmit, showRiderRating = true }: Props) => {
   const insets = useSafeAreaInsets();
   const [rating, setRating] = useState(0);
+  const [riderRating, setRiderRating] = useState(0);
   const [review, setReview] = useState('');
   const slideAnim = useRef(new Animated.Value(SCREEN_HEIGHT)).current;
   const backdropAnim = useRef(new Animated.Value(0)).current;
@@ -24,6 +26,7 @@ const RateOrderSheet = ({ visible, onClose, onSubmit }: Props) => {
   useEffect(() => {
     if (visible) {
       setRating(0);
+      setRiderRating(0);
       setReview('');
       Animated.parallel([
         Animated.spring(slideAnim, { toValue: 0, friction: 9, tension: 65, useNativeDriver: true }),
@@ -53,18 +56,41 @@ const RateOrderSheet = ({ visible, onClose, onSubmit }: Props) => {
           <LocalizedText style={styles.title}>Rate your order</LocalizedText>
           <LocalizedText style={styles.subtitle}>How was your experience?</LocalizedText>
 
+          <LocalizedText style={styles.sectionLabel}>Store rating</LocalizedText>
           <View style={styles.starsRow}>
             {[1, 2, 3, 4, 5].map((star) => (
               <TouchableOpacity key={star} onPress={() => setRating(star)} activeOpacity={0.7}>
                 <Icon
                   name="star"
-                  size={36}
+                  size={34}
                   color={star <= rating ? '#FFB800' : '#e0e0e0'}
                   style={{ marginHorizontal: 6 }}
                 />
               </TouchableOpacity>
             ))}
           </View>
+
+          {showRiderRating ? (
+            <>
+              <LocalizedText style={styles.sectionLabel}>Delivery partner rating (optional)</LocalizedText>
+              <View style={styles.starsRow}>
+                {[1, 2, 3, 4, 5].map((star) => (
+                  <TouchableOpacity
+                    key={star}
+                    onPress={() => setRiderRating((prev) => (prev === star ? 0 : star))}
+                    activeOpacity={0.7}
+                  >
+                    <Icon
+                      name="star"
+                      size={28}
+                      color={star <= riderRating ? '#258B3E' : '#e0e0e0'}
+                      style={{ marginHorizontal: 6 }}
+                    />
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </>
+          ) : null}
 
           <LocalizedTextInput
             style={styles.reviewInput}
@@ -80,7 +106,7 @@ const RateOrderSheet = ({ visible, onClose, onSubmit }: Props) => {
             disabled={rating === 0}
             activeOpacity={0.85}
             onPress={() => {
-              onSubmit(rating, review);
+              onSubmit(rating, review, riderRating > 0 ? riderRating : undefined);
               onClose();
             }}
           >
@@ -102,8 +128,9 @@ const styles = StyleSheet.create({
   },
   handle: { width: 40, height: 4, borderRadius: 2, backgroundColor: '#e0e0e0', alignSelf: 'center', marginBottom: 20 },
   title: { fontSize: 20, fontFamily: 'Poppins-Bold', color: '#1a1a1a', textAlign: 'center' },
-  subtitle: { fontSize: 14, fontFamily: 'Poppins-Regular', color: '#7a7a7a', textAlign: 'center', marginTop: 6, marginBottom: 24 },
-  starsRow: { flexDirection: 'row', justifyContent: 'center', marginBottom: 24 },
+  subtitle: { fontSize: 14, fontFamily: 'Poppins-Regular', color: '#7a7a7a', textAlign: 'center', marginTop: 6, marginBottom: 18 },
+  sectionLabel: { fontSize: 13, fontFamily: 'Poppins-SemiBold', color: '#4c5950', textAlign: 'center', marginBottom: 10 },
+  starsRow: { flexDirection: 'row', justifyContent: 'center', marginBottom: 18 },
   reviewInput: {
     backgroundColor: '#f5f6f8', borderRadius: 14, padding: 16, height: 100,
     textAlignVertical: 'top', fontSize: 14, fontFamily: 'Poppins-Regular', color: '#1a1a1a', marginBottom: 20,

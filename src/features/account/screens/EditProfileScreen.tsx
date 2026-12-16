@@ -18,7 +18,7 @@ import { useAuth } from '../../auth/context/AuthContext';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
 import { getApiErrorMessage } from '../../../shared/api/apiClient';
 import { profileApi, type UpdateProfilePayload } from '../services/profileApi';
-import { authApi } from '../../auth/services/authApi';
+import { authApi, type Gender } from '../../auth/services/authApi';
 import { isValidEmail, isValidName, isValidPhoneNumber } from '../../auth/utils/authValidation';
 
 const EditProfileScreen = ({ navigation }: any) => {
@@ -29,9 +29,11 @@ const EditProfileScreen = ({ navigation }: any) => {
   const [name, setName] = useState(user?.name ?? '');
   const [phone, setPhone] = useState(user?.phone ?? '');
   const [email, setEmail] = useState(user?.email ?? '');
+  const [gender, setGender] = useState<Gender | null>(user?.gender ?? null);
   const [initialName, setInitialName] = useState(user?.name ?? '');
   const [initialPhone, setInitialPhone] = useState(user?.phone ?? '');
   const [initialEmail, setInitialEmail] = useState(user?.email ?? '');
+  const [initialGender, setInitialGender] = useState<Gender | null>(user?.gender ?? null);
   const [currentPassword, setCurrentPassword] = useState('');
   const [otpRequestId, setOtpRequestId] = useState<string | null>(null);
   const [otpCode, setOtpCode] = useState('');
@@ -79,9 +81,11 @@ const EditProfileScreen = ({ navigation }: any) => {
         setName(me.name ?? '');
         setPhone(me.phone ?? '');
         setEmail(me.email ?? '');
+        setGender(me.gender ?? null);
         setInitialName(me.name ?? '');
         setInitialPhone(me.phone ?? '');
         setInitialEmail(me.email ?? '');
+        setInitialGender(me.gender ?? null);
       })
       .catch((error) => {
         if (active) {
@@ -175,6 +179,7 @@ const EditProfileScreen = ({ navigation }: any) => {
       return;
     }
 
+    const genderChanged = isAuthenticated && gender !== initialGender;
     if ((emailChanged || phoneChanged) && !currentPassword) {
       showDialog('Password required', 'Enter your current password to update your email or phone.');
       return;
@@ -185,13 +190,16 @@ const EditProfileScreen = ({ navigation }: any) => {
       payload.name = trimmedName;
     }
     if (emailChanged) {
-      payload.email = trimmedEmail;
+      payload.email = trimmedEmail.length > 0 ? trimmedEmail : null;
     }
     if (phoneChanged && phoneToken) {
       payload.phoneToken = phoneToken;
     }
     if (emailChanged || phoneChanged) {
       payload.currentPassword = currentPassword;
+    }
+    if (genderChanged) {
+      payload.gender = gender;
     }
 
     if (isAuthenticated && Object.keys(payload).length === 0) {
@@ -365,6 +373,31 @@ const EditProfileScreen = ({ navigation }: any) => {
               </>
             )}
 
+            <LocalizedText style={styles.label}>Gender (Optional)</LocalizedText>
+            <View style={styles.genderRow}>
+              {(
+                [
+                  { id: 'male', label: 'Male' },
+                  { id: 'female', label: 'Female' },
+                  { id: 'other', label: 'Other' },
+                  { id: 'prefer_not_to_say', label: 'Prefer not' },
+                ] as { id: Gender; label: string }[]
+              ).map((option) => {
+                const selected = gender === option.id;
+                return (
+                  <TouchableOpacity
+                    key={option.id}
+                    style={[styles.genderChip, selected && styles.genderChipActive]}
+                    onPress={() => setGender(selected ? null : option.id)}
+                  >
+                    <LocalizedText style={[styles.genderChipText, selected && styles.genderChipTextActive]}>
+                      {option.label}
+                    </LocalizedText>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
           </Animated.View>
         </ScrollView>
 
@@ -468,6 +501,32 @@ const styles = StyleSheet.create({
   inlineActionText: {
     color: '#ffffff',
     fontSize: 12,
+    fontFamily: 'Poppins-SemiBold',
+  },
+  genderRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  genderChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 12,
+    backgroundColor: '#f5f6f8',
+    borderWidth: 1,
+    borderColor: '#e5e7eb',
+  },
+  genderChipActive: {
+    backgroundColor: '#e8f5ec',
+    borderColor: '#258B3E',
+  },
+  genderChipText: {
+    fontSize: 12,
+    fontFamily: 'Poppins-Medium',
+    color: '#4b5563',
+  },
+  genderChipTextActive: {
+    color: '#258B3E',
     fontFamily: 'Poppins-SemiBold',
   },
   // Bottom

@@ -1,14 +1,15 @@
 import React, { useState, useRef, useEffect } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { View, StyleSheet, ScrollView, RefreshControl, StatusBar, Animated, Easing } from 'react-native';
+import { View, StyleSheet, ScrollView, RefreshControl, StatusBar, Animated, Easing, Modal } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import LogoutBottomSheet from '../components/LogoutBottomSheet';
 import { useAuth } from '../../auth/context/AuthContext';
+import type { VehicleType } from '../../auth/services/authApi';
 import { useCart } from '../../cart/context/CartContext';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
-import { getApiErrorMessage } from '../../../shared/api/apiClient';
+import { ApiError, getApiErrorMessage } from '../../../shared/api/apiClient';
 import { profileApi } from '../services/profileApi';
 
 const APP_VERSION = '1.0.0';
@@ -70,8 +71,13 @@ const MENU_ITEMS = [
 
 const ProfileScreen = ({ navigation }: any) => {
     const insets = useSafeAreaInsets();
-    const { user: authUser, logout, isAuthenticated, refreshProfile } = useAuth();
-    const { showToast } = useFeedback();
+    const { user: authUser, logout, isAuthenticated, refreshProfile, applyToDeliver, switchRole } = useAuth();
+    const { showToast, showDialog } = useFeedback();
+
+    const [showVehicleModal, setShowVehicleModal] = useState(false);
+    const [selectedVehicle, setSelectedVehicle] = useState<VehicleType>('motorcycle');
+    const [switchingDelivery, setSwitchingDelivery] = useState(false);
+    const [vehicleError, setVehicleError] = useState<string | null>(null);
 
     const user = {
         name: authUser?.name ?? '',
@@ -291,12 +297,56 @@ const ProfileScreen = ({ navigation }: any) => {
 
                     <TouchableOpacity
                         accessibilityRole="button"
-                        onPress={() =>
-                            (navigation.getParent() ?? navigation).reset({
-                                index: 0,
-                                routes: [{ name: 'DeliveryNavigation' }],
-                            })
-                        }
+                        disabled={switchingDelivery}
+                        onPress={async () => {
+                            if (!isAuthenticated || !authUser) {
+                                navigation.navigate('LoginScreen');
+                                return;
+                            }
+                            if (authUser.role === 'delivery') {
+                                const canGoOnline = authUser.riderApplication?.canGoOnline === true;
+                                (navigation.getParent() ?? navigation).reset(
+                                    canGoOnline
+                                        ? { index: 0, routes: [{ name: 'DeliveryNavigation' }] }
+                                        : {
+                                              index: 1,
+                                              routes: [
+                                                  { name: 'DeliveryNavigation' },
+                                                  { name: 'DeliveryVehicleDocumentsScreen' },
+                                              ],
+                                          },
+                                );
+                                return;
+                            }
+                            if (!authUser.roles?.includes('delivery') && !authUser.riderApplication) {
+                                setVehicleError(null);
+                                setShowVehicleModal(true);
+                                return;
+                            }
+                            setSwitchingDelivery(true);
+                            try {
+                                const updated = await switchRole('delivery');
+                                const canGoOnline = updated.riderApplication?.canGoOnline === true;
+                                (navigation.getParent() ?? navigation).reset(
+                                    canGoOnline
+                                        ? { index: 0, routes: [{ name: 'DeliveryNavigation' }] }
+                                        : {
+                                              index: 1,
+                                              routes: [
+                                                  { name: 'DeliveryNavigation' },
+                                                  { name: 'DeliveryVehicleDocumentsScreen' },
+                                              ],
+                                          },
+                                );
+                            } catch (error) {
+                                showDialog(
+                                    'Unable to switch',
+                                    getApiErrorMessage(error, 'Could not switch to delivery mode.'),
+                                );
+                            } finally {
+                                setSwitchingDelivery(false);
+                            }
+                        }}
                         activeOpacity={0.85}
                         style={styles.switchRoleButton}
                     >
@@ -304,9 +354,19 @@ const ProfileScreen = ({ navigation }: any) => {
                             <Icon name="truck" size={17} color="#258B3E" />
                         </View>
                         <View style={styles.switchRoleCopy}>
-                            <LocalizedText style={styles.switchRoleTitle}>Switch to delivery</LocalizedText>
+                            <LocalizedText style={styles.switchRoleTitle}>
+                                {authUser?.riderApplication && !authUser.riderApplication.canGoOnline
+                                    ? 'Complete Delivery Verification'
+                                    : authUser?.riderApplication
+                                      ? 'Switch to delivery'
+                                      : 'Become a delivery partner'}
+                            </LocalizedText>
                             <LocalizedText style={styles.switchRoleSubtitle}>
-                                Open your delivery partner space
+                                {authUser?.riderApplication?.kycStatus === 'submitted'
+                                    ? 'KYC & vehicle verification under review'
+                                    : authUser?.riderApplication
+                                      ? 'Open your delivery partner space'
+                                      : 'Add your vehicle & KYC documents to start'}
                             </LocalizedText>
                         </View>
                         <Icon name="arrow-right" size={17} color="#258B3E" />
@@ -392,6 +452,111 @@ const ProfileScreen = ({ navigation }: any) => {
                 onConfirm={handleLogout}
                 loading={loggingOut}
             />
+
+            {/* Customer -> Delivery Partner Vehicle Picker */}
+            <Modal
+                visible={showVehicleModal}
+                transparent
+                animationType="fade"
+                onRequestClose={() => {
+                    if (!switchingDelivery) {
+                        setShowVehicleModal(false);
+                    }
+                }}
+            >
+                <View style={styles.modalBackdrop}>
+                    <View style={styles.modalCard}>
+                        <LocalizedText style={styles.modalTitle}>Become a Delivery Partner</LocalizedText>
+                        <LocalizedText style={styles.modalSubtitle}>
+                            Select your vehicle type first. Next, submit your Aadhaar, PAN, Driving Licence,
+                            and vehicle RC/insurance documents for admin approval before receiving orders.
+                        </LocalizedText>
+                        {vehicleError ? (
+                            <View style={styles.modalErrorBox}>
+                                <Icon name="alert-circle" size={16} color="#b91c1c" />
+                                <LocalizedText style={styles.modalErrorText}>
+                                    {vehicleError}
+                                </LocalizedText>
+                            </View>
+                        ) : null}
+                        {(
+                            [
+                                { id: 'bicycle', label: 'Bicycle' },
+                                { id: 'scooter', label: 'Scooter' },
+                                { id: 'motorcycle', label: 'Motorcycle' },
+                                { id: 'ev_scooter', label: 'EV Scooter' },
+                            ] as { id: VehicleType; label: string }[]
+                        ).map((opt) => {
+                            const active = selectedVehicle === opt.id;
+                            return (
+                                <TouchableOpacity
+                                    key={opt.id}
+                                    style={[styles.vehicleOption, active && styles.vehicleOptionActive]}
+                                    onPress={() => {
+                                        setSelectedVehicle(opt.id);
+                                        if (vehicleError) setVehicleError(null);
+                                    }}
+                                >
+                                    <LocalizedText
+                                        style={[
+                                            styles.vehicleOptionText,
+                                            active && styles.vehicleOptionTextActive,
+                                        ]}
+                                    >
+                                        {opt.label}
+                                    </LocalizedText>
+                                    {active && <Icon name="check" size={16} color="#258B3E" />}
+                                </TouchableOpacity>
+                            );
+                        })}
+                        <View style={styles.modalActions}>
+                            <TouchableOpacity
+                                style={styles.modalCancelBtn}
+                                disabled={switchingDelivery}
+                                onPress={() => setShowVehicleModal(false)}
+                            >
+                                <LocalizedText style={styles.modalCancelText}>Cancel</LocalizedText>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={styles.modalConfirmBtn}
+                                disabled={switchingDelivery}
+                                onPress={async () => {
+                                    setSwitchingDelivery(true);
+                                    setVehicleError(null);
+                                    try {
+                                        await applyToDeliver(selectedVehicle);
+                                        await switchRole('delivery');
+                                        setShowVehicleModal(false);
+                                        (navigation.getParent() ?? navigation).reset({
+                                            index: 1,
+                                            routes: [
+                                                { name: 'DeliveryNavigation' },
+                                                { name: 'DeliveryVehicleDocumentsScreen' },
+                                            ],
+                                        });
+                                    } catch (error) {
+                                        const isNotDeployed404 =
+                                            error instanceof ApiError && error.status === 404;
+                                        const message = isNotDeployed404
+                                            ? 'Live server is not updated yet (POST /auth/me/rider-application returned 404). Please rebuild/restart Tokri on the server.'
+                                            : getApiErrorMessage(
+                                                  error,
+                                                  'Could not start delivery partner onboarding.',
+                                              );
+                                        setVehicleError(message);
+                                    } finally {
+                                        setSwitchingDelivery(false);
+                                    }
+                                }}
+                            >
+                                <LocalizedText style={styles.modalConfirmText}>
+                                    {switchingDelivery ? 'Starting...' : 'Continue to Docs'}
+                                </LocalizedText>
+                            </TouchableOpacity>
+                        </View>
+                    </View>
+                </View>
+            </Modal>
         </View>
     );
 };
@@ -615,6 +780,101 @@ const styles = StyleSheet.create({
         fontFamily: 'Poppins-Regular',
         color: '#b0b0b0',
         marginBottom: 10,
+    },
+    modalBackdrop: {
+        flex: 1,
+        backgroundColor: 'rgba(0,0,0,0.45)',
+        justifyContent: 'center',
+        paddingHorizontal: 20,
+    },
+    modalCard: {
+        backgroundColor: '#ffffff',
+        borderRadius: 20,
+        padding: 20,
+    },
+    modalTitle: {
+        fontSize: 17,
+        fontFamily: 'Poppins-Bold',
+        color: '#1a1a1a',
+        marginBottom: 6,
+    },
+    modalSubtitle: {
+        fontSize: 12,
+        fontFamily: 'Poppins-Regular',
+        color: '#6b7280',
+        lineHeight: 18,
+        marginBottom: 14,
+    },
+    modalErrorBox: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: 8,
+        padding: 10,
+        borderRadius: 10,
+        backgroundColor: '#fef2f2',
+        borderWidth: 1,
+        borderColor: '#fecaca',
+        marginBottom: 12,
+    },
+    modalErrorText: {
+        flex: 1,
+        fontSize: 12,
+        fontFamily: 'Poppins-Medium',
+        color: '#b91c1c',
+        lineHeight: 17,
+    },
+    vehicleOption: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        paddingHorizontal: 14,
+        paddingVertical: 12,
+        borderRadius: 12,
+        backgroundColor: '#f5f6f8',
+        marginBottom: 8,
+        borderWidth: 1,
+        borderColor: '#e5e7eb',
+    },
+    vehicleOptionActive: {
+        backgroundColor: '#e8f5ec',
+        borderColor: '#258B3E',
+    },
+    vehicleOptionText: {
+        fontSize: 14,
+        fontFamily: 'Poppins-Medium',
+        color: '#374151',
+    },
+    vehicleOptionTextActive: {
+        color: '#258B3E',
+        fontFamily: 'Poppins-SemiBold',
+    },
+    modalActions: {
+        flexDirection: 'row',
+        justifyContent: 'flex-end',
+        gap: 10,
+        marginTop: 10,
+    },
+    modalCancelBtn: {
+        paddingHorizontal: 16,
+        paddingVertical: 10,
+        borderRadius: 10,
+        backgroundColor: '#f3f4f6',
+    },
+    modalCancelText: {
+        fontSize: 13,
+        fontFamily: 'Poppins-SemiBold',
+        color: '#4b5563',
+    },
+    modalConfirmBtn: {
+        paddingHorizontal: 16,
+        paddingVertical: 10,
+        borderRadius: 10,
+        backgroundColor: '#258B3E',
+    },
+    modalConfirmText: {
+        fontSize: 13,
+        fontFamily: 'Poppins-SemiBold',
+        color: '#ffffff',
     },
 });
 

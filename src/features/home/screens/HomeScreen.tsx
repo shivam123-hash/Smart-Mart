@@ -30,9 +30,11 @@ import {
   getCategoryImage,
   homeApi,
   mapMarketProductToCard,
+  PublicCoupon,
 } from '../services/homeApi';
 import { ordersApi, resolveOrderItemImage } from '../../orders/services/ordersApi';
 import { addressApi } from '../../account/services/addressApi';
+import { getCurrentDeviceLocation } from '../../../shared/services/deviceLocation';
 
 const { width } = Dimensions.get('window');
 const BANNER_WIDTH = width - 32;
@@ -54,50 +56,40 @@ const CATEGORIES = [
   { id: '9', name: 'Home &\nElectronics', aisleKey: 'electronics', image: getCategoryImage('electronics') },
 ];
 
-// Static promotional banners (not product data)
-const OFFERS = [
+interface HomeOfferBanner {
+  id: string;
+  title: string;
+  subtitle: string;
+  badge: string;
+  couponCode: string;
+  aisleKey: string;
+  image: string;
+}
+
+// Visual artwork backdrop themes paired dynamically with live GET /coupons offers
+const BANNER_THEMES = [
   {
-    id: '1',
-    title: 'Super Saver Weekdays',
-    subtitle: 'Get up to 50% OFF on Fresh Fruits & Vegetables',
-    badge: 'UP TO 50% OFF',
-    couponCode: 'SAVE10',
+    title: 'Fresh Produce Savings',
     aisleKey: 'fruits',
     image: 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=800&q=80',
   },
   {
-    id: '2',
-    title: 'Dairy & Breakfast Bash',
-    subtitle: 'Flat ₹50 OFF on orders above ₹299',
-    badge: 'FLAT ₹50 OFF',
-    couponCode: 'FRESH15',
+    title: 'Daily Essentials Offer',
     aisleKey: 'dairy',
     image: 'https://images.unsplash.com/photo-1628088062854-d1870b4553da?auto=format&fit=crop&w=800&q=80',
   },
   {
-    id: '3',
-    title: 'Instant Munchies & Snacks',
-    subtitle: 'Buy 1 Get 1 Free on Selected Chips & Biscuits',
-    badge: 'B1G1 DEALS',
-    couponCode: 'SAVE10',
+    title: 'Snacks & Treat Deals',
     aisleKey: 'snacks',
     image: 'https://images.unsplash.com/photo-1621939514649-280e2ee25f60?auto=format&fit=crop&w=800&q=80',
   },
   {
-    id: '4',
-    title: 'Pantry & Essentials Fest',
-    subtitle: 'Up to 30% OFF on Rice, Atta & Cooking Oils',
-    badge: 'UP TO 30% OFF',
-    couponCode: 'FRESH15',
+    title: 'Pantry & Staples Value',
     aisleKey: 'staples',
     image: 'https://images.unsplash.com/photo-1586201375761-83865001e31c?auto=format&fit=crop&w=800&q=80',
   },
   {
-    id: '5',
     title: 'Cool Drinks & Beverages',
-    subtitle: 'Save Extra 20% on Fresh Juices & Sodas',
-    badge: 'EXTRA 20% OFF',
-    couponCode: 'SAVE10',
     aisleKey: 'beverages',
     image: 'https://images.unsplash.com/photo-1622483767028-3f66f32aef97?auto=format&fit=crop&w=800&q=80',
   },
@@ -163,6 +155,7 @@ const HomeScreen = ({ navigation }: any) => {
     isDefault: false,
   });
   const [categories, setCategories] = useState(CATEGORIES);
+  const [offers, setOffers] = useState<HomeOfferBanner[]>([]);
   const [bestDeals, setBestDeals] = useState<HomeProductCard[]>([]);
   const [nearbyProducts, setNearbyProducts] = useState<HomeProductCard[]>([]);
   const [orderAgainProducts, setOrderAgainProducts] = useState<HomeProductCard[]>([]);
@@ -185,9 +178,11 @@ const HomeScreen = ({ navigation }: any) => {
       lastLoadAt.current = Date.now();
 
       try {
-        const [productsRes, storesRes, addressesRes, ordersRes] = await Promise.allSettled([
-          homeApi.getMarketProducts(12),
-          homeApi.getStores(5),
+        const coords = await getCurrentDeviceLocation().catch(() => null);
+        const [productsRes, storesRes, couponsRes, addressesRes, ordersRes] = await Promise.allSettled([
+          homeApi.getMarketProducts(12, undefined, coords ?? undefined),
+          homeApi.getStores(5, coords ?? undefined),
+          homeApi.getPublicCoupons(),
           isCustomer ? homeApi.getAddresses() : Promise.resolve(null),
           isCustomer ? homeApi.getRecentOrders(RECENT_ORDERS_FETCH_LIMIT) : Promise.resolve(null),
         ]);
@@ -203,6 +198,36 @@ const HomeScreen = ({ navigation }: any) => {
             `Some home content could not be loaded. ${getApiErrorMessage(failures[0])}`,
             'error',
           );
+        }
+
+        if (couponsRes.status === 'fulfilled' && couponsRes.value.data.length > 0) {
+          const mappedOffers = couponsRes.value.data.slice(0, 5).map((coupon: PublicCoupon, idx: number) => {
+            const template = BANNER_THEMES[idx % BANNER_THEMES.length];
+            const discountText =
+              coupon.type === 'percent'
+                ? `${coupon.value}% OFF`
+                : `FLAT ₹${Math.round(coupon.value / 100)} OFF`;
+            const minOrderText =
+              coupon.minOrder > 0
+                ? ` on orders above ₹${Math.round(coupon.minOrder / 100)}`
+                : '';
+            const maxCapText =
+              coupon.maxDiscount && coupon.type === 'percent'
+                ? ` (up to ₹${Math.round(coupon.maxDiscount / 100)})`
+                : '';
+            return {
+              id: coupon.code || String(idx + 1),
+              title: template.title,
+              subtitle: coupon.description || `Save ${discountText}${maxCapText}${minOrderText}`,
+              badge: discountText.toUpperCase(),
+              couponCode: coupon.code,
+              aisleKey: template.aisleKey,
+              image: template.image,
+            };
+          });
+          setOffers(mappedOffers);
+        } else if (couponsRes.status === 'fulfilled') {
+          setOffers([]);
         }
 
         if (productsRes.status === 'fulfilled' && productsRes.value.data.length > 0) {
@@ -354,11 +379,11 @@ const HomeScreen = ({ navigation }: any) => {
 
   // Auto-scroll banners
   useEffect(() => {
-    if (isLoading) return;
+    if (isLoading || offers.length <= 1) return;
 
     const interval = setInterval(() => {
       if (isBannerInteractingRef.current) return;
-      const nextIndex = (activeBannerIndexRef.current + 1) % OFFERS.length;
+      const nextIndex = (activeBannerIndexRef.current + 1) % offers.length;
       activeBannerIndexRef.current = nextIndex;
       bannerListRef.current?.scrollToIndex({
         index: nextIndex,
@@ -367,7 +392,7 @@ const HomeScreen = ({ navigation }: any) => {
     }, 4500);
 
     return () => clearInterval(interval);
-  }, [isLoading]);
+  }, [isLoading, offers.length]);
 
   const handleSelectBanner = useCallback((index: number) => {
     activeBannerIndexRef.current = index;
@@ -429,12 +454,15 @@ const HomeScreen = ({ navigation }: any) => {
     }
   };
 
+  const offersLengthRef = useRef(offers.length);
+  offersLengthRef.current = offers.length;
+
   const onBannerScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const slideWidth = event.nativeEvent.layoutMeasurement.width;
     if (!slideWidth) return;
     const offset = event.nativeEvent.contentOffset.x;
     const index = Math.round(offset / slideWidth);
-    if (index >= 0 && index < OFFERS.length && activeBannerIndexRef.current !== index) {
+    if (index >= 0 && index < offersLengthRef.current && activeBannerIndexRef.current !== index) {
       activeBannerIndexRef.current = index;
     }
   }, []);
@@ -465,7 +493,7 @@ const HomeScreen = ({ navigation }: any) => {
   }, []);
 
   const getBannerItemLayout = useCallback(
-    (_data: ArrayLike<(typeof OFFERS)[number]> | null | undefined, index: number) => ({
+    (_data: ArrayLike<HomeOfferBanner> | null | undefined, index: number) => ({
       length: width,
       offset: width * index,
       index,
@@ -473,10 +501,10 @@ const HomeScreen = ({ navigation }: any) => {
     [],
   );
 
-  const getOfferKey = useCallback((item: (typeof OFFERS)[number]) => item.id, []);
+  const getOfferKey = useCallback((item: HomeOfferBanner) => item.id, []);
 
   const renderOffer = useCallback(
-    ({ item, index }: ListRenderItemInfo<(typeof OFFERS)[number]>) => {
+    ({ item, index }: ListRenderItemInfo<HomeOfferBanner>) => {
       const inputRange = [(index - 1) * width, index * width, (index + 1) * width];
       const scale = scrollX.interpolate({
         inputRange,
@@ -656,66 +684,70 @@ const HomeScreen = ({ navigation }: any) => {
         </Animated.View>
 
         {/* Offers / Banner */}
-        <AnimatedSectionWrapper animStyle={getSectionStyle(0)}>
-          <View style={styles.bannerContainer}>
-            <Animated.FlatList
-              ref={bannerListRef}
-              data={OFFERS}
-              horizontal
-              pagingEnabled
-              decelerationRate="fast"
-              snapToInterval={width}
-              snapToAlignment="center"
-              disableIntervalMomentum
-              initialNumToRender={OFFERS.length}
-              maxToRenderPerBatch={OFFERS.length}
-              windowSize={OFFERS.length}
-              removeClippedSubviews={false}
-              showsHorizontalScrollIndicator={false}
-              onScroll={onBannerScrollEvent}
-              onScrollBeginDrag={onBannerScrollBeginDrag}
-              onScrollEndDrag={onBannerScrollEndDrag}
-              onMomentumScrollEnd={onBannerMomentumScrollEnd}
-              scrollEventThrottle={16}
-              getItemLayout={getBannerItemLayout}
-              keyExtractor={getOfferKey}
-              renderItem={renderOffer}
-            />
+        {offers.length > 0 ? (
+          <AnimatedSectionWrapper animStyle={getSectionStyle(0)}>
+            <View style={styles.bannerContainer}>
+              <Animated.FlatList
+                ref={bannerListRef}
+                data={offers}
+                horizontal
+                pagingEnabled
+                decelerationRate="fast"
+                snapToInterval={width}
+                snapToAlignment="center"
+                disableIntervalMomentum
+                initialNumToRender={offers.length}
+                maxToRenderPerBatch={offers.length}
+                windowSize={Math.max(2, offers.length)}
+                removeClippedSubviews={false}
+                showsHorizontalScrollIndicator={false}
+                onScroll={onBannerScrollEvent}
+                onScrollBeginDrag={onBannerScrollBeginDrag}
+                onScrollEndDrag={onBannerScrollEndDrag}
+                onMomentumScrollEnd={onBannerMomentumScrollEnd}
+                scrollEventThrottle={16}
+                getItemLayout={getBannerItemLayout}
+                keyExtractor={getOfferKey}
+                renderItem={renderOffer}
+              />
 
-            <View style={styles.paginationContainer}>
-              <View style={styles.paginationTrack}>
-                {OFFERS.map((_, index) => (
-                  <TouchableOpacity
-                    key={index}
-                    onPress={() => handleSelectBanner(index)}
-                    hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
-                    activeOpacity={0.8}
-                    style={styles.paginationDotHit}
-                  >
-                    <View style={styles.paginationDot} />
-                  </TouchableOpacity>
-                ))}
-                <Animated.View
-                  pointerEvents="none"
-                  style={[
-                    styles.paginationActivePill,
-                    {
-                      transform: [
+              {offers.length > 1 ? (
+                <View style={styles.paginationContainer}>
+                  <View style={styles.paginationTrack}>
+                    {offers.map((_, index) => (
+                      <TouchableOpacity
+                        key={index}
+                        onPress={() => handleSelectBanner(index)}
+                        hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+                        activeOpacity={0.8}
+                        style={styles.paginationDotHit}
+                      >
+                        <View style={styles.paginationDot} />
+                      </TouchableOpacity>
+                    ))}
+                    <Animated.View
+                      pointerEvents="none"
+                      style={[
+                        styles.paginationActivePill,
                         {
-                          translateX: scrollX.interpolate({
-                            inputRange: OFFERS.map((_, i) => i * width),
-                            outputRange: OFFERS.map((_, i) => i * 16),
-                            extrapolate: 'clamp',
-                          }),
+                          transform: [
+                            {
+                              translateX: scrollX.interpolate({
+                                inputRange: offers.map((_, i) => i * width),
+                                outputRange: offers.map((_, i) => i * 16),
+                                extrapolate: 'clamp',
+                              }),
+                            },
+                          ],
                         },
-                      ],
-                    },
-                  ]}
-                />
-              </View>
+                      ]}
+                    />
+                  </View>
+                </View>
+              ) : null}
             </View>
-          </View>
-        </AnimatedSectionWrapper>
+          </AnimatedSectionWrapper>
+        ) : null}
 
         {/* Shop By Category */}
         <View style={styles.sectionHeader}>

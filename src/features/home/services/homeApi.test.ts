@@ -177,4 +177,75 @@ describe('homeApi', () => {
       'http://49.13.70.253:9988/api/v1/search/popular',
     );
   });
+
+  it('fetches store products, public coupons, public settings, and filter params', async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(
+        mockJsonResponse(200, {
+          data: [{ id: 'p2', name: 'Store Tomato', price: 3000 }],
+          meta: { total: 1, page: 1, limit: 20, pages: 1 },
+        }),
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse(200, {
+          data: [
+            {
+              code: 'SAVE10',
+              type: 'flat',
+              value: 1000,
+              minOrder: 19900,
+              maxDiscount: null,
+              description: 'Save ₹10',
+              validTo: '2026-12-31T00:00:00Z',
+              scope: 'platform',
+            },
+          ],
+          meta: { total: 1, page: 1, limit: 20, pages: 1 },
+        }),
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse(200, {
+          platformName: 'SmartMartKart',
+          supportEmail: 'support@smartmartkart.com',
+          supportPhone: '1800123456',
+          deliveryFeePaise: 2500,
+          freeDeliveryThresholdPaise: 29900,
+          serviceRadiusKm: 8,
+        }),
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse(200, {
+          data: [],
+          meta: { total: 0, page: 1, limit: 20, pages: 0 },
+        }),
+      );
+    globalThis.fetch = fetchMock;
+
+    const storeProducts = await homeApi.getStoreProducts('s1', { inStockOnly: true, sort: 'price' });
+    expect(storeProducts.data[0].id).toBe('p2');
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'http://49.13.70.253:9988/api/v1/stores/s1/products?inStockOnly=true&sort=price&limit=50',
+    );
+
+    const coupons = await homeApi.getPublicCoupons('s1');
+    expect(coupons.data[0].code).toBe('SAVE10');
+
+    const settings = await homeApi.getPublicSettings();
+    expect(settings.freeDeliveryThresholdPaise).toBe(29900);
+
+    await homeApi.searchProducts({
+      q: 'milk',
+      minPrice: 1000,
+      maxPrice: 5000,
+      inStockOnly: true,
+      sort: '-price',
+      lat: 12.97,
+      lng: 77.59,
+    });
+    expect(fetchMock.mock.calls[3][0]).toContain('minPrice=1000');
+    expect(fetchMock.mock.calls[3][0]).toContain('maxPrice=5000');
+    expect(fetchMock.mock.calls[3][0]).toContain('inStockOnly=true');
+    expect(fetchMock.mock.calls[3][0]).toContain('sort=-price');
+  });
 });

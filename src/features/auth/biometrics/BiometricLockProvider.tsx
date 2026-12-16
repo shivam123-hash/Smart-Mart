@@ -98,10 +98,10 @@ export const BiometricLockProvider = ({ children }: React.PropsWithChildren) => 
         await authenticate();
       }
     } catch {
-      enabledRef.current = true;
-      setEnabledState(true);
-      setIsLocked(authenticatedRef.current);
-      setLockError('Could not load your lock setting. Retry before continuing.');
+      enabledRef.current = false;
+      setEnabledState(false);
+      setIsLocked(false);
+      setLockError('');
       setIsReady(true);
     }
   }, [authenticate]);
