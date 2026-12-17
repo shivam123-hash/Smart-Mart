@@ -169,6 +169,26 @@ export interface PopularSearchesResponse {
   terms: PopularSearchTerm[];
 }
 
+export type BannerLinkType = 'store' | 'category' | 'product' | 'coupon' | 'url' | 'none';
+export type BannerPlacement = 'home' | 'cart' | 'store';
+
+export interface PublicBanner {
+  id: string;
+  title: string;
+  subtitle: string | null;
+  imageUrl: string;
+  ctaLabel: string | null;
+  link: {
+    type: BannerLinkType;
+    value: string | null;
+    storeSlug?: string | null;
+    aisleKey?: string | null;
+  };
+  placement: BannerPlacement;
+  vendorId: string | null;
+  validTo: string | null;
+}
+
 export interface PublicCoupon {
   code: string;
   type: 'flat' | 'percent';
@@ -295,6 +315,22 @@ export const homeApi = {
     qs.set('limit', '20');
     return apiClient.get<PaginatedResponse<PublicCoupon>>(
       `/coupons?${qs.toString()}`,
+      { anonymous: true },
+    );
+  },
+
+  getBanners(params?: {
+    placement?: BannerPlacement;
+    vendorId?: string;
+    limit?: number;
+  }): Promise<PaginatedResponse<PublicBanner>> {
+    const qs = new URLSearchParams();
+    if (params?.placement) qs.set('placement', params.placement);
+    if (params?.vendorId) qs.set('vendorId', params.vendorId);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const query = qs.toString();
+    return apiClient.get<PaginatedResponse<PublicBanner>>(
+      `/banners${query ? `?${query}` : ''}`,
       { anonymous: true },
     );
   },

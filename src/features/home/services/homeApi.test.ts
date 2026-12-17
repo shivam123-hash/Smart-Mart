@@ -248,4 +248,33 @@ describe('homeApi', () => {
     expect(fetchMock.mock.calls[3][0]).toContain('inStockOnly=true');
     expect(fetchMock.mock.calls[3][0]).toContain('sort=-price');
   });
+
+  it('fetches public promotional banners with placement and vendorId', async () => {
+    const fetchMock = jest.fn().mockResolvedValueOnce(
+      mockJsonResponse(200, {
+        data: [
+          {
+            id: 'ban-1',
+            title: 'Fresh Arrivals',
+            subtitle: 'Weekend deals',
+            imageUrl: 'https://cdn.example.com/banner.jpg',
+            ctaLabel: 'Explore',
+            link: { type: 'store', value: 'v1', storeSlug: 'fresh-mart' },
+            placement: 'home',
+            vendorId: 'v1',
+            validTo: null,
+          },
+        ],
+        meta: { total: 1, page: 1, limit: 10, pages: 1 },
+      }),
+    );
+    globalThis.fetch = fetchMock;
+
+    const banners = await homeApi.getBanners({ placement: 'home', vendorId: 'v1', limit: 10 });
+    expect(banners.data[0].id).toBe('ban-1');
+    expect(banners.data[0].link.storeSlug).toBe('fresh-mart');
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'http://49.13.70.253:9988/api/v1/banners?placement=home&vendorId=v1&limit=10',
+    );
+  });
 });

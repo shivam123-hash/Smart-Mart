@@ -302,4 +302,97 @@ describe('deliveryApi', () => {
     expect(kyc.vehicleRegistrationNumberMasked).toBe('MH12XXXX99');
     expect(fetchMock.mock.calls[1][1]).toMatchObject({ method: 'PUT' });
   });
+
+  it('supports rider payout accounts, withdrawals, and COD cash remittances', async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(
+        mockJsonResponse(200, {
+          method: 'upi',
+          accountHolderName: 'Ravi Kumar',
+          accountNumberMasked: null,
+          ifsc: null,
+          bankName: null,
+          upiId: 'ravi@okhdfcbank',
+          updatedAt: '2026-12-17T08:00:00Z',
+        }),
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse(200, {
+          balancePaise: 50000,
+          codCashInHandPaise: 10000,
+          withdrawablePaise: 40000,
+          minWithdrawalPaise: 10000,
+          lifetimeWithdrawnPaise: 0,
+          payoutAccount: { method: 'upi', accountHolderName: 'Ravi Kumar', upiId: 'ravi@okhdfcbank' },
+          pendingWithdrawal: null,
+          canWithdraw: true,
+          blockedReason: null,
+        }),
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse(201, {
+          id: 'wd-1',
+          partnerId: 'dp1',
+          amountPaise: 25000,
+          status: 'requested',
+          destination: { method: 'upi', accountHolderName: 'Ravi Kumar', upiId: 'ravi@okhdfcbank' },
+          requestedAt: '2026-12-17T08:05:00Z',
+          processedAt: null,
+          utr: null,
+          note: null,
+          rejectionReason: null,
+        }),
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse(200, { id: 'wd-1', status: 'cancelled' }),
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse(200, {
+          cashInHandPaise: 10000,
+          pendingRemittancePaise: 0,
+          remittablePaise: 10000,
+          lifetimeCollectedPaise: 10000,
+          lifetimeRemittedPaise: 0,
+        }),
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse(201, {
+          id: 'rem-1',
+          partnerId: 'dp1',
+          amountPaise: 10000,
+          mode: 'upi',
+          reference: '412345678901',
+          status: 'submitted',
+          submittedAt: '2026-12-17T08:10:00Z',
+        }),
+      );
+    globalThis.fetch = fetchMock;
+
+    const acct = await deliveryApi.upsertPayoutAccount({
+      method: 'upi',
+      accountHolderName: 'Ravi Kumar',
+      upiId: 'ravi@okhdfcbank',
+    });
+    expect(acct.upiId).toBe('ravi@okhdfcbank');
+
+    const summary = await deliveryApi.getWithdrawalSummary();
+    expect(summary.withdrawablePaise).toBe(40000);
+
+    const wd = await deliveryApi.requestWithdrawal(25000);
+    expect(wd.status).toBe('requested');
+
+    const cancelled = await deliveryApi.cancelWithdrawal('wd-1');
+    expect(cancelled.status).toBe('cancelled');
+
+    const cod = await deliveryApi.getCodSummary();
+    expect(cod.remittablePaise).toBe(10000);
+
+    const rem = await deliveryApi.submitCodRemittance({
+      amountPaise: 10000,
+      mode: 'upi',
+      reference: '412345678901',
+    });
+    expect(rem.status).toBe('submitted');
+  });
 });

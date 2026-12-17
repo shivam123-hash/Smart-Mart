@@ -22,6 +22,7 @@ export interface CartPricing {
   deliveryFee: number;
   taxes: number;
   grandTotal: number;
+  freeDeliveryThresholdPaise?: number;
 }
 
 export interface ParkedCartSummary {
@@ -185,15 +186,6 @@ export const cartApi = {
 
   clearCart(): Promise<CartView> {
     return traced('DELETE /cart', () => apiClient.delete<CartView>('/cart'));
-  },
-
-  parkCart(vendorId?: string): Promise<{ parked: ParkedCartSummary | null; cart: CartView }> {
-    const body = { ...(vendorId ? { vendorId } : {}) };
-    return traced(
-      'POST /cart/park',
-      () => apiClient.post<{ parked: ParkedCartSummary | null; cart: CartView }>('/cart/park', body),
-      body,
-    );
   },
 
   validateCheckout(input: {

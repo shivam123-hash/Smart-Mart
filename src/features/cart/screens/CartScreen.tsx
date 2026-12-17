@@ -77,14 +77,12 @@ const CartScreen = ({ navigation, route }: CartScreenProps) => {
     const {
         items: cartItems,
         clearCart: clearSharedCart,
-        parkCart,
         removeProduct,
         updateQuantity,
         itemCount,
         vendorId,
         store,
         serverPricing,
-        parkedCarts,
         hasIssues,
         isInitialLoading,
         refreshCart,
@@ -372,10 +370,16 @@ const CartScreen = ({ navigation, route }: CartScreenProps) => {
         : serverPricing
             ? serverPricing.deliveryFee / 100
             : 0;
+    // Active store threshold from GET /cart (or platform fallback from /settings/public)
+    const activeFreeDeliveryThreshold =
+        typeof serverPricing?.freeDeliveryThresholdPaise === 'number' &&
+        serverPricing.freeDeliveryThresholdPaise > 0
+            ? serverPricing.freeDeliveryThresholdPaise / 100
+            : freeDeliveryThreshold;
     // Only trust a zero fee when it actually came from the server.
     const isFreeDeliveryUnlocked = hasServerPricing
         ? deliveryFee === 0
-        : subtotal >= freeDeliveryThreshold;
+        : subtotal >= activeFreeDeliveryThreshold;
 
     // Celebrate only when the state flips from locked to unlocked, not on mount.
     const previousUnlocked = useRef<boolean | null>(null);
@@ -652,23 +656,12 @@ const CartScreen = ({ navigation, route }: CartScreenProps) => {
 
                 <View style={styles.headerRight}>
                     {cartItems.length > 0 && (
-                        <View style={styles.headerActionsRow}>
-                            {isCustomer ? (
-                                <TouchableOpacity
-                                    onPress={() => parkCart()}
-                                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                                    style={styles.saveBasketBtn}
-                                >
-                                    <LocalizedText style={styles.saveBasketText}>Save</LocalizedText>
-                                </TouchableOpacity>
-                            ) : null}
-                            <TouchableOpacity
-                                onPress={clearCartItems}
-                                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                            >
-                                <LocalizedText style={styles.clearText}>Clear</LocalizedText>
-                            </TouchableOpacity>
-                        </View>
+                        <TouchableOpacity
+                            onPress={clearCartItems}
+                            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                        >
+                            <LocalizedText style={styles.clearText}>Clear</LocalizedText>
+                        </TouchableOpacity>
                     )}
                 </View>
             </View>
@@ -706,26 +699,6 @@ const CartScreen = ({ navigation, route }: CartScreenProps) => {
                     >
                         <LocalizedText style={styles.shopNowBtnText}>Start Shopping</LocalizedText>
                     </TouchableOpacity>
-                    {parkedCarts.length > 0 && (
-                        <View style={styles.parkedSection}>
-                            <LocalizedText style={styles.parkedHint}>
-                                {`Saved baskets (${parkedCarts.length})`}
-                            </LocalizedText>
-                            <View style={styles.parkedChipsRow}>
-                                {parkedCarts.map((parked) => (
-                                    <TouchableOpacity
-                                        key={parked.id}
-                                        style={styles.parkedChip}
-                                        onPress={() => refreshCart(parked.vendorId)}
-                                    >
-                                        <LocalizedText style={styles.parkedChipText}>
-                                            {`${parked.storeName} (${parked.itemCount})`}
-                                        </LocalizedText>
-                                    </TouchableOpacity>
-                                ))}
-                            </View>
-                        </View>
-                    )}
                 </Animated.View>
             ) : (
                 <KeyboardAvoidingView
@@ -760,25 +733,6 @@ const CartScreen = ({ navigation, route }: CartScreenProps) => {
                                         <LocalizedText style={styles.closedBadgeText}>Closed</LocalizedText>
                                     </View>
                                 )}
-                            </View>
-                        )}
-                        {parkedCarts.length > 0 && (
-                            <View style={styles.parkedInlineRow}>
-                                <Icon name="bookmark" size={13} color="#258B3E" />
-                                <LocalizedText style={styles.parkedInlineLabel}>Switch basket:</LocalizedText>
-                                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                                    {parkedCarts.map((parked) => (
-                                        <TouchableOpacity
-                                            key={parked.id}
-                                            style={styles.parkedChip}
-                                            onPress={() => refreshCart(parked.vendorId)}
-                                        >
-                                            <LocalizedText style={styles.parkedChipText}>
-                                                {`${parked.storeName} (${parked.itemCount})`}
-                                            </LocalizedText>
-                                        </TouchableOpacity>
-                                    ))}
-                                </ScrollView>
                             </View>
                         )}
                         {storeClosed && (
@@ -1069,7 +1023,7 @@ const CartScreen = ({ navigation, route }: CartScreenProps) => {
                                 <LocalizedText style={styles.savingsText}>
                                     {isFreeDeliveryUnlocked
                                         ? 'Free delivery unlocked on this order!'
-                                        : `Add ₹${Math.max(1, Math.ceil(freeDeliveryThreshold - subtotal))} more for FREE delivery`}
+                                        : `Add ₹${Math.max(1, Math.ceil(activeFreeDeliveryThreshold - subtotal))} more for FREE delivery`}
                                 </LocalizedText>
                             </View>
                             <View style={styles.savingsTrack}>
@@ -1081,7 +1035,7 @@ const CartScreen = ({ navigation, route }: CartScreenProps) => {
                                                 ? 100
                                                 : Math.min(
                                                     100,
-                                                    Math.round((subtotal / Math.max(1, freeDeliveryThreshold)) * 100),
+                                                    Math.round((subtotal / Math.max(1, activeFreeDeliveryThreshold)) * 100),
                                                 )}%`,
                                         },
                                     ]}
@@ -1841,62 +1795,6 @@ const styles = StyleSheet.create({
         fontSize: 15,
         fontFamily: 'Poppins-Bold',
         color: '#ffffff',
-    },
-    parkedHint: {
-        marginTop: 18,
-        fontSize: 12,
-        fontFamily: 'Poppins-Medium',
-        color: '#7b857e',
-        textAlign: 'center',
-    },
-    headerActionsRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 12,
-    },
-    saveBasketBtn: {
-        paddingVertical: 2,
-    },
-    saveBasketText: {
-        fontSize: 14,
-        fontFamily: 'Poppins-SemiBold',
-        color: '#258B3E',
-    },
-    parkedSection: {
-        marginTop: 16,
-        alignItems: 'center',
-    },
-    parkedChipsRow: {
-        flexDirection: 'row',
-        flexWrap: 'wrap',
-        justifyContent: 'center',
-        gap: 8,
-        marginTop: 8,
-    },
-    parkedInlineRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 8,
-        marginBottom: 10,
-    },
-    parkedInlineLabel: {
-        fontSize: 12,
-        fontFamily: 'Poppins-SemiBold',
-        color: '#4c5950',
-    },
-    parkedChip: {
-        backgroundColor: '#eef8f0',
-        borderWidth: 1,
-        borderColor: '#cfe8d5',
-        borderRadius: 999,
-        paddingHorizontal: 10,
-        paddingVertical: 5,
-        marginRight: 6,
-    },
-    parkedChipText: {
-        fontSize: 12,
-        fontFamily: 'Poppins-SemiBold',
-        color: '#1b6d30',
     },
     noOffersText: {
         fontSize: 12,

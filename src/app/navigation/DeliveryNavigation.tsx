@@ -813,7 +813,7 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
                   <Icon name="package" size={19} color="#258B3E" />
                 </Animated.View>
                 <LocalizedText style={styles.statValue}>
-                  {riderProfile ? String(riderProfile.today.deliveries) : '0'}
+                  {String(riderProfile?.today?.deliveries ?? 0)}
                 </LocalizedText>
                 <LocalizedText style={styles.statLabel}>Deliveries</LocalizedText>
                 <LocalizedText style={styles.statFootnote}>today →</LocalizedText>
@@ -844,9 +844,7 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
                   <Icon name="dollar-sign" size={19} color="#dc9b23" />
                 </Animated.View>
               <LocalizedText style={styles.statValue}>
-                {riderProfile
-                  ? formatPaiseToRupees(riderProfile.today.earningsPaise)
-                  : '₹0'}
+                {formatPaiseToRupees(riderProfile?.today?.earningsPaise ?? 0)}
               </LocalizedText>
               <LocalizedText style={styles.statLabel}>Earnings</LocalizedText>
               <LocalizedText style={styles.statFootnote}>earned today →</LocalizedText>
@@ -1020,6 +1018,35 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
               </View>
             </View>
 
+            {activeOrder.status === 'assigned' && activeOrder.pickupCode ? (
+              <View
+                style={{
+                  marginTop: 12,
+                  paddingHorizontal: 12,
+                  paddingVertical: 9,
+                  borderRadius: 12,
+                  backgroundColor: '#f0fdf4',
+                  borderWidth: 1,
+                  borderColor: '#bbf7d0',
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <View>
+                  <LocalizedText style={{ fontSize: 10, fontFamily: 'Poppins-SemiBold', color: '#166534' }}>
+                    {activeOrder.pickupHandover?.required ? 'STORE HANDOVER CODE REQUIRED' : 'PICKUP HANDOVER CODE'}
+                  </LocalizedText>
+                  <LocalizedText style={{ fontSize: 11, color: '#4b5563' }}>
+                    Show this 4-digit code at store counter
+                  </LocalizedText>
+                </View>
+                <LocalizedText style={{ fontSize: 19, fontFamily: 'Poppins-Bold', color: '#166534', letterSpacing: 3 }}>
+                  {activeOrder.pickupCode}
+                </LocalizedText>
+              </View>
+            ) : null}
+
             <View style={styles.deliveryCardFooter}>
               <View style={styles.deliveryMeta}>
                 <Icon name="navigation" size={14} color="#258B3E" />
@@ -1052,6 +1079,8 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
                           earning: formatPaiseToRupees(activeOrder.payoutPaise),
                           items: activeOrder.items,
                           codAmountPaise: activeOrder.payment?.codAmountPaise ?? 0,
+                          pickupCode: activeOrder.pickupCode ?? null,
+                          pickupHandover: activeOrder.pickupHandover,
                           status: 'Active',
                           time: 'In progress',
                         }

@@ -15,11 +15,12 @@ import {
   NativeScrollEvent,
   type ListRenderItemInfo,
   RefreshControl,
+  Linking,
 } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import Icon from '@react-native-vector-icons/feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { getApiErrorMessage } from '../../../shared/api/apiClient';
+import { getApiErrorMessage, resolveMediaUrl } from '../../../shared/api/apiClient';
 import { useFeedback } from '../../../shared/components/feedback/FeedbackProvider';
 import { SharedProductCard } from '../../../shared/components/sharedTransition';
 import { HomeSkeleton, useHomeEntranceAnimation, AnimatedSectionWrapper } from '../components/animations';
@@ -30,6 +31,7 @@ import {
   getCategoryImage,
   homeApi,
   mapMarketProductToCard,
+  PublicBanner,
   PublicCoupon,
 } from '../services/homeApi';
 import { ordersApi, resolveOrderItemImage } from '../../orders/services/ordersApi';
@@ -61,9 +63,11 @@ interface HomeOfferBanner {
   title: string;
   subtitle: string;
   badge: string;
-  couponCode: string;
+  ctaLabel?: string;
+  couponCode?: string;
   aisleKey: string;
   image: string;
+  link?: PublicBanner['link'];
 }
 
 // Visual artwork backdrop themes paired dynamically with live GET /coupons offers
@@ -179,9 +183,10 @@ const HomeScreen = ({ navigation }: any) => {
 
       try {
         const coords = await getCurrentDeviceLocation().catch(() => null);
-        const [productsRes, storesRes, couponsRes, addressesRes, ordersRes] = await Promise.allSettled([
+        const [productsRes, storesRes, bannersRes, couponsRes, addressesRes, ordersRes] = await Promise.allSettled([
           homeApi.getMarketProducts(12, undefined, coords ?? undefined),
           homeApi.getStores(5, coords ?? undefined),
+          homeApi.getBanners({ placement: 'home', limit: 10 }),
           homeApi.getPublicCoupons(),
           isCustomer ? homeApi.getAddresses() : Promise.resolve(null),
           isCustomer ? homeApi.getRecentOrders(RECENT_ORDERS_FETCH_LIMIT) : Promise.resolve(null),
@@ -200,7 +205,23 @@ const HomeScreen = ({ navigation }: any) => {
           );
         }
 
-        if (couponsRes.status === 'fulfilled' && couponsRes.value.data.length > 0) {
+        if (bannersRes.status === 'fulfilled' && bannersRes.value.data.length > 0) {
+          const mappedBanners: HomeOfferBanner[] = bannersRes.value.data.slice(0, 8).map((banner: PublicBanner, idx: number) => {
+            const template = BANNER_THEMES[idx % BANNER_THEMES.length];
+            return {
+              id: banner.id,
+              title: banner.title,
+              subtitle: banner.subtitle || 'Featured offer from SmartMartKart',
+              badge: banner.link?.type === 'coupon' && banner.link.value ? banner.link.value : 'FEATURED',
+              ctaLabel: banner.ctaLabel || 'Explore',
+              couponCode: banner.link?.type === 'coupon' ? banner.link.value ?? undefined : undefined,
+              aisleKey: banner.link?.aisleKey || template.aisleKey,
+              image: resolveMediaUrl(banner.imageUrl) || banner.imageUrl || template.image,
+              link: banner.link,
+            };
+          });
+          setOffers(mappedBanners);
+        } else if (couponsRes.status === 'fulfilled' && couponsRes.value.data.length > 0) {
           const mappedOffers = couponsRes.value.data.slice(0, 5).map((coupon: PublicCoupon, idx: number) => {
             const template = BANNER_THEMES[idx % BANNER_THEMES.length];
             const discountText =
@@ -220,13 +241,14 @@ const HomeScreen = ({ navigation }: any) => {
               title: template.title,
               subtitle: coupon.description || `Save ${discountText}${maxCapText}${minOrderText}`,
               badge: discountText.toUpperCase(),
+              ctaLabel: 'Shop Now',
               couponCode: coupon.code,
               aisleKey: template.aisleKey,
               image: template.image,
             };
           });
           setOffers(mappedOffers);
-        } else if (couponsRes.status === 'fulfilled') {
+        } else if (bannersRes.status === 'fulfilled' || couponsRes.status === 'fulfilled') {
           setOffers([]);
         }
 
@@ -533,12 +555,32 @@ const HomeScreen = ({ navigation }: any) => {
             <TouchableOpacity
               activeOpacity={0.92}
               style={{ flex: 1 }}
-              onPress={() =>
-                navigation.navigate('ProductListScreen', {
-                  title: item.title,
-                  aisleKey: item.aisleKey,
-                })
-              }
+              onPress={() => {
+                const link = item.link;
+                if (!link || link.type === 'category') {
+                  navigation.navigate('ProductListScreen', {
+                    title: item.title,
+                    aisleKey: link?.aisleKey || item.aisleKey,
+                  });
+                } else if (link.type === 'store' && link.value) {
+                  navigation.navigate('ShopDetailsScreen', {
+                    shop: {
+                      id: link.value,
+                      slug: link.storeSlug || undefined,
+                      storeName: item.title,
+                    },
+                  });
+                } else if (link.type === 'product' && link.value) {
+                  navigation.navigate('ProductDetailsScreen', {
+                    product: { id: link.value, name: item.title },
+                  });
+                } else if (link.type === 'coupon' && link.value) {
+                  showToast(`Apply coupon ${link.value} in your cart!`, 'success');
+                  navigation.navigate('Cart');
+                } else if (link.type === 'url' && link.value?.startsWith('https://')) {
+                  void Linking.openURL(link.value).catch(() => {});
+                }
+              }}
             >
               <Animated.Image
                 source={{ uri: item.image }}
@@ -555,7 +597,9 @@ const HomeScreen = ({ navigation }: any) => {
                       <LocalizedText style={styles.bannerTagText}>{item.badge}</LocalizedText>
                     </View>
                     <View style={styles.bannerCtaPill}>
-                      <LocalizedText style={styles.bannerCtaText}>Shop Now</LocalizedText>
+                      <LocalizedText style={styles.bannerCtaText}>
+                        {item.ctaLabel || 'Shop Now'}
+                      </LocalizedText>
                       <Icon name="arrow-right" size={11} color="#1A632C" />
                     </View>
                   </View>
@@ -563,12 +607,14 @@ const HomeScreen = ({ navigation }: any) => {
                   <LocalizedText style={styles.bannerSubtitle} numberOfLines={2}>
                     {item.subtitle}
                   </LocalizedText>
-                  <View style={styles.bannerCodeRow}>
-                    <Icon name="tag" size={11} color="#b9ef5b" />
-                    <LocalizedText style={styles.bannerCodeText}>
-                      {`Use code: ${item.couponCode}`}
-                    </LocalizedText>
-                  </View>
+                  {item.couponCode ? (
+                    <View style={styles.bannerCodeRow}>
+                      <Icon name="tag" size={11} color="#b9ef5b" />
+                      <LocalizedText style={styles.bannerCodeText}>
+                        {`Use code: ${item.couponCode}`}
+                      </LocalizedText>
+                    </View>
+                  ) : null}
                 </Animated.View>
               </View>
             </TouchableOpacity>
@@ -576,7 +622,7 @@ const HomeScreen = ({ navigation }: any) => {
         </View>
       );
     },
-    [navigation, scrollX],
+    [navigation, scrollX, showToast],
   );
 
   const renderEmptySection = (

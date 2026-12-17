@@ -18,7 +18,6 @@ import {
   type CartLineFlag,
   type CartPricing,
   type CartView,
-  type ParkedCartSummary,
 } from '../services/cartApi';
 
 export const MAX_QTY_PER_ITEM = 20;
@@ -44,7 +43,6 @@ interface CartContextValue {
   vendorId: string | null;
   store: CartView['store'];
   serverPricing: CartPricing | null;
-  parkedCarts: ParkedCartSummary[];
   hasIssues: boolean;
   isSyncing: boolean;
   /** True until the first cart fetch for a signed-in customer has finished (success or failure). */
@@ -54,7 +52,6 @@ interface CartContextValue {
   updateQuantity: (id: string, delta: number) => void;
   removeProduct: (id: string) => void;
   clearCart: () => void;
-  parkCart: () => Promise<boolean>;
   refreshCart: (vendorId?: string, notifyError?: boolean) => Promise<boolean>;
 }
 
@@ -104,7 +101,6 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
   const [vendorId, setVendorId] = useState<string | null>(null);
   const [store, setStore] = useState<CartView['store']>(null);
   const [serverPricing, setServerPricing] = useState<CartPricing | null>(null);
-  const [parkedCarts, setParkedCarts] = useState<ParkedCartSummary[]>([]);
   const [hasIssues, setHasIssues] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [hasLoaded, setHasLoaded] = useState(false);
@@ -133,7 +129,6 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
     setVendorId(view.vendorId);
     setStore(view.store);
     setServerPricing(view.pricing);
-    setParkedCarts(view.parkedCarts ?? []);
     setHasIssues(Boolean(view.hasIssues));
   }, []);
 
@@ -142,7 +137,6 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
     setVendorId(null);
     setStore(null);
     setServerPricing(null);
-    setParkedCarts([]);
     setHasIssues(false);
     setHasLoaded(false);
   }, []);
@@ -304,7 +298,6 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
         const seq = ++mutationSeq.current;
         const added: string[] = [];
         const failed: string[] = [];
-        let lastParked: ParkedCartSummary | null = null;
         let lastError: unknown = null;
         let lastCart: CartView | null = null;
 
@@ -334,9 +327,6 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
             });
             lastCart = result.cart;
             added.push(product.name);
-            if (result.parked) {
-              lastParked = result.parked;
-            }
           } catch (error) {
             lastError = error;
             failed.push(product.name);
@@ -367,17 +357,10 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
           return;
         }
 
-        if (lastParked) {
-          showToast(
-            `Added to cart. Previous basket from ${lastParked.storeName} was saved.`,
-            'info',
-          );
-        } else {
-          showToast(
-            validProducts.length === 1 ? '1 item added to cart.' : 'Items added to cart.',
-            'success',
-          );
-        }
+        showToast(
+          validProducts.length === 1 ? '1 item added to cart.' : 'Items added to cart.',
+          'success',
+        );
       })();
     },
     [applyCartView, beginSync, endSync, isCustomer, showDialog, showToast],
@@ -517,24 +500,6 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
     })();
   }, [applyCartView, isCustomer, showToast]);
 
-  const parkCart = useCallback(async () => {
-    if (!isCustomer) {
-      return false;
-    }
-    const seq = ++mutationSeq.current;
-    try {
-      const result = await cartApi.parkCart(vendorId ?? undefined);
-      if (seq === mutationSeq.current) {
-        applyCartView(result.cart);
-      }
-      showToast('Basket saved for later.', 'success');
-      return true;
-    } catch (error) {
-      showToast(getApiErrorMessage(error, 'Unable to save basket for later.'), 'error');
-      return false;
-    }
-  }, [applyCartView, isCustomer, showToast, vendorId]);
-
   const itemCount = useMemo(
     () => items.reduce((total, item) => total + item.quantity, 0),
     [items],
@@ -549,7 +514,6 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
       vendorId,
       store,
       serverPricing,
-      parkedCarts,
       hasIssues,
       isSyncing,
       isInitialLoading,
@@ -558,7 +522,6 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
       updateQuantity,
       removeProduct,
       clearCart,
-      parkCart,
       refreshCart,
     }),
     [
@@ -567,7 +530,6 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
       vendorId,
       store,
       serverPricing,
-      parkedCarts,
       hasIssues,
       isSyncing,
       isInitialLoading,
@@ -576,7 +538,6 @@ export const CartProvider = ({ children }: React.PropsWithChildren) => {
       updateQuantity,
       removeProduct,
       clearCart,
-      parkCart,
       refreshCart,
     ],
   );

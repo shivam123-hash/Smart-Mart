@@ -103,10 +103,9 @@ describe('cartApi', () => {
     expect(updated.itemCount).toBe(3);
 
     await cartApi.removeItem('p1');
-    await cartApi.parkCart('v1');
     await cartApi.clearCart();
 
-    expect(fetchMock).toHaveBeenCalledTimes(6);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
   });
 
   it('encodes vendorId and productId in request URLs', async () => {

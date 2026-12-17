@@ -92,6 +92,11 @@ export interface ActiveDeliveryOrderDetail {
     attemptsRemaining: number;
     locked: boolean;
   };
+  pickupCode?: string | null;
+  pickupHandover?: {
+    required: boolean;
+    verifiedAt: string | null;
+  };
 }
 
 export interface DeliveryHistoryRow {
@@ -136,11 +141,102 @@ export interface WalletSummary {
   lifetimeEarnedPaise: number;
   lifetimeToppedUpPaise: number;
   lifetimeSpentPaise: number;
+  lifetimeWithdrawnPaise?: number;
+  codCashInHandPaise?: number;
+  withdrawablePaise?: number;
   totalDelivered?: number;
   lowBalance: boolean;
   warnThresholdPaise?: number;
   pickFeeMinPaise: number;
   pickFeeMaxPaise: number;
+}
+
+export type PayoutAccountMethod = 'bank' | 'upi';
+
+export interface PayoutAccountView {
+  method: PayoutAccountMethod;
+  accountHolderName: string;
+  accountNumberMasked: string | null;
+  ifsc: string | null;
+  bankName: string | null;
+  upiId: string | null;
+  updatedAt: string | null;
+}
+
+export interface UpsertPayoutAccountPayload {
+  method: PayoutAccountMethod;
+  accountHolderName: string;
+  accountNumber?: string;
+  ifsc?: string;
+  bankName?: string;
+  upiId?: string;
+}
+
+export type WithdrawalStatus = 'requested' | 'processing' | 'paid' | 'rejected' | 'cancelled';
+
+export interface WithdrawalRow {
+  id: string;
+  partnerId: string;
+  amountPaise: number;
+  status: WithdrawalStatus;
+  destination: Omit<PayoutAccountView, 'updatedAt'>;
+  requestedAt: string;
+  processedAt: string | null;
+  utr: string | null;
+  note: string | null;
+  rejectionReason: string | null;
+}
+
+export type WithdrawalBlockedReason =
+  | 'KYC_NOT_VERIFIED'
+  | 'RIDER_SUSPENDED'
+  | 'PAYOUT_ACCOUNT_REQUIRED'
+  | 'WITHDRAWAL_PENDING'
+  | 'BELOW_MIN_WITHDRAWAL';
+
+export interface WithdrawalSummary {
+  balancePaise: number;
+  codCashInHandPaise: number;
+  withdrawablePaise: number;
+  minWithdrawalPaise: number;
+  lifetimeWithdrawnPaise: number;
+  payoutAccount: PayoutAccountView | null;
+  pendingWithdrawal: WithdrawalRow | null;
+  canWithdraw: boolean;
+  blockedReason: WithdrawalBlockedReason | null;
+}
+
+export type RemittanceMode = 'cash_deposit' | 'upi' | 'bank_transfer' | 'store_handover';
+export type RemittanceStatus = 'submitted' | 'verified' | 'rejected';
+
+export interface CodSummary {
+  cashInHandPaise: number;
+  pendingRemittancePaise: number;
+  remittablePaise: number;
+  lifetimeCollectedPaise: number;
+  lifetimeRemittedPaise: number;
+}
+
+export interface RemittanceRow {
+  id: string;
+  partnerId: string;
+  amountPaise: number;
+  mode: RemittanceMode;
+  reference: string | null;
+  vendorId: string | null;
+  note: string | null;
+  status: RemittanceStatus;
+  submittedAt: string;
+  processedAt: string | null;
+  rejectionReason: string | null;
+}
+
+export interface SubmitRemittancePayload {
+  amountPaise: number;
+  mode: RemittanceMode;
+  reference?: string;
+  vendorId?: string;
+  note?: string;
 }
 
 export interface WalletLedgerRow {
@@ -413,6 +509,77 @@ export const deliveryApi = {
     return withApiLog(
       `POST /delivery/wallet/topup/${topupId}/verify`,
       apiClient.post(`/delivery/wallet/topup/${encodeURIComponent(topupId)}/verify`, payload),
+    );
+  },
+
+  getPayoutAccount(): Promise<PayoutAccountView | null> {
+    return withApiLog(
+      'GET /delivery/payout-account',
+      apiClient.get<PayoutAccountView | null>('/delivery/payout-account'),
+    );
+  },
+
+  upsertPayoutAccount(payload: UpsertPayoutAccountPayload): Promise<PayoutAccountView> {
+    return withApiLog(
+      'PUT /delivery/payout-account',
+      apiClient.put<PayoutAccountView>('/delivery/payout-account', payload),
+    );
+  },
+
+  getWithdrawalSummary(): Promise<WithdrawalSummary> {
+    return withApiLog(
+      'GET /delivery/wallet/withdrawals/summary',
+      apiClient.get<WithdrawalSummary>('/delivery/wallet/withdrawals/summary'),
+    );
+  },
+
+  getWithdrawals(page = 1, limit = 20): Promise<PaginatedDeliveryResponse<WithdrawalRow>> {
+    return withApiLog(
+      `GET /delivery/wallet/withdrawals?page=${page}&limit=${limit}`,
+      apiClient.get<PaginatedDeliveryResponse<WithdrawalRow>>(
+        `/delivery/wallet/withdrawals?page=${page}&limit=${limit}`,
+      ),
+    );
+  },
+
+  requestWithdrawal(amountPaise: number): Promise<WithdrawalRow> {
+    return withApiLog(
+      'POST /delivery/wallet/withdrawals',
+      apiClient.post<WithdrawalRow>('/delivery/wallet/withdrawals', {
+        amountPaise: Math.round(amountPaise),
+      }),
+    );
+  },
+
+  cancelWithdrawal(withdrawalId: string): Promise<WithdrawalRow> {
+    return withApiLog(
+      `POST /delivery/wallet/withdrawals/${withdrawalId}/cancel`,
+      apiClient.post<WithdrawalRow>(
+        `/delivery/wallet/withdrawals/${encodeURIComponent(withdrawalId)}/cancel`,
+      ),
+    );
+  },
+
+  getCodSummary(): Promise<CodSummary> {
+    return withApiLog('GET /delivery/cod', apiClient.get<CodSummary>('/delivery/cod'));
+  },
+
+  getCodRemittances(page = 1, limit = 20): Promise<PaginatedDeliveryResponse<RemittanceRow>> {
+    return withApiLog(
+      `GET /delivery/cod/remittances?page=${page}&limit=${limit}`,
+      apiClient.get<PaginatedDeliveryResponse<RemittanceRow>>(
+        `/delivery/cod/remittances?page=${page}&limit=${limit}`,
+      ),
+    );
+  },
+
+  submitCodRemittance(payload: SubmitRemittancePayload): Promise<RemittanceRow> {
+    return withApiLog(
+      'POST /delivery/cod/remittances',
+      apiClient.post<RemittanceRow>('/delivery/cod/remittances', {
+        ...payload,
+        amountPaise: Math.round(payload.amountPaise),
+      }),
     );
   },
 

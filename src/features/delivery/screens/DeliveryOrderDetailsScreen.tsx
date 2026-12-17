@@ -30,6 +30,11 @@ interface DeliveryOrder {
     image: string | null;
   }[];
   codAmountPaise?: number;
+  pickupCode?: string | null;
+  pickupHandover?: {
+    required: boolean;
+    verifiedAt: string | null;
+  };
   status: 'Active' | 'Completed';
   time: string;
 }
@@ -97,6 +102,10 @@ const DeliveryOrderDetailsScreen = ({
   const [deliveryOtp, setDeliveryOtp] = useState('');
   const [proofPhoto, setProofPhoto] = useState<{ uri: string; type: string; fileSize: number } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [livePickupCode, setLivePickupCode] = useState<string | null>(order?.pickupCode ?? null);
+  const [pickupHandoverRequired, setPickupHandoverRequired] = useState<boolean>(
+    Boolean(order?.pickupHandover?.required),
+  );
   const headerAnim = useRef(new Animated.Value(0)).current;
   const summaryAnim = useRef(new Animated.Value(0)).current;
   const routeAnim = useRef(new Animated.Value(0)).current;
@@ -227,10 +236,21 @@ const DeliveryOrderDetailsScreen = ({
           ? await deliveryApi.markPickedUp(backendId)
           : await deliveryApi.markOutForDelivery(backendId);
       setCurrentStage(stageFromRawStatus(updated.status, 'Active'));
+      setLivePickupCode(updated.pickupCode ?? null);
+      setPickupHandoverRequired(Boolean(updated.pickupHandover?.required));
       showToast('Delivery status updated', 'success');
     } catch (error) {
-      const msg = error instanceof ApiError ? error.message : 'Unable to update status';
-      showDialog('Status update failed', msg);
+      if (error instanceof ApiError && error.code === 'PICKUP_HANDOVER_REQUIRED') {
+        showDialog(
+          'Store Handover Required',
+          livePickupCode
+            ? `Show code ${livePickupCode} at the store counter. The store must confirm pickup handover before moving to Picked Up.`
+            : 'The store must verify your 4-digit handover code before this order is marked picked up.',
+        );
+      } else {
+        const msg = error instanceof ApiError ? error.message : 'Unable to update status';
+        showDialog('Status update failed', msg);
+      }
     } finally {
       setUpdatingStage(false);
     }
@@ -366,6 +386,8 @@ const DeliveryOrderDetailsScreen = ({
                 ? 1
                 : 0;
         setCurrentStage(nextStage);
+        setLivePickupCode(activeOrder.pickupCode ?? null);
+        setPickupHandoverRequired(Boolean(activeOrder.pickupHandover?.required));
       }
     } catch {
       // Ignore refresh failure if order is already completed/inactive
@@ -471,6 +493,36 @@ const DeliveryOrderDetailsScreen = ({
               {currentStage + 1}/{ORDER_STAGES.length}
             </LocalizedText>
           </View>
+
+          {currentStage === 0 && livePickupCode ? (
+            <View
+              style={{
+                backgroundColor: '#f0fdf4',
+                borderColor: '#bbf7d0',
+                borderWidth: 1,
+                borderRadius: 14,
+                padding: 12,
+                marginBottom: 14,
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+              }}
+            >
+              <View style={{ flex: 1, marginRight: 10 }}>
+                <LocalizedText style={{ fontSize: 11, fontFamily: 'Poppins-SemiBold', color: '#166534' }}>
+                  {pickupHandoverRequired ? 'STORE HANDOVER CODE REQUIRED' : 'PICKUP HANDOVER CODE'}
+                </LocalizedText>
+                <LocalizedText style={{ fontSize: 11, color: '#4b5563', marginTop: 2 }}>
+                  {pickupHandoverRequired
+                    ? 'Show this code at the store counter so they can release the order.'
+                    : 'Share this code with the store counter if asked.'}
+                </LocalizedText>
+              </View>
+              <LocalizedText style={{ fontSize: 22, fontFamily: 'Poppins-Bold', color: '#166534', letterSpacing: 3 }}>
+                {livePickupCode}
+              </LocalizedText>
+            </View>
+          ) : null}
 
           <View style={styles.progressTrack}>
             <Animated.View
