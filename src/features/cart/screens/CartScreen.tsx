@@ -867,17 +867,26 @@ const CartScreen = ({ navigation, route }: CartScreenProps) => {
                                 <View style={styles.checkoutOptionHeader}>
                                     <Icon name="map-pin" size={16} color="#258B3E" />
                                     <LocalizedText style={styles.checkoutOptionTitle}>Delivery Address</LocalizedText>
-                                    {addresses.length > 1 && (
-                                        <TouchableOpacity onPress={() => setShowAddressPicker((open) => !open)}>
-                                            <LocalizedText style={styles.changeLink}>
-                                                {showAddressPicker ? 'Close' : 'Switch'}
-                                            </LocalizedText>
-                                        </TouchableOpacity>
-                                    )}
-                                    <TouchableOpacity onPress={() => navigation.navigate('AddressScreen')}>
+                                    <TouchableOpacity
+                                        onPress={() => {
+                                            if (addresses.length > 0) {
+                                                setShowAddressPicker((open) => !open);
+                                            } else {
+                                                navigation.navigate('AddressScreen');
+                                            }
+                                        }}
+                                        style={styles.switchAddressBtn}
+                                    >
                                         <LocalizedText style={styles.changeLink}>
-                                            {selectedAddress ? 'Manage' : 'Add'}
+                                            {addresses.length > 0 ? 'Switch address' : 'Add address'}
                                         </LocalizedText>
+                                        {addresses.length > 0 && (
+                                            <Icon
+                                                name={showAddressPicker ? 'chevron-up' : 'chevron-down'}
+                                                size={14}
+                                                color="#258B3E"
+                                            />
+                                        )}
                                     </TouchableOpacity>
                                 </View>
                                 {selectedAddress ? (
@@ -890,35 +899,50 @@ const CartScreen = ({ navigation, route }: CartScreenProps) => {
                                     <SkeletonBox width="80%" height={14} />
                                 ) : (
                                     <LocalizedText style={styles.missingAddressText}>
-                                        No saved address yet. Tap Add to continue.
+                                        No saved address yet. Tap Add address to continue.
                                     </LocalizedText>
                                 )}
 
-                                {showAddressPicker &&
-                                    addresses.map((address) => {
-                                        const selected = address.id === selectedAddress?.id;
-                                        return (
-                                            <TouchableOpacity
-                                                key={address.id}
-                                                style={[styles.addressOption, selected && styles.addressOptionSelected]}
-                                                onPress={() => {
-                                                    setSelectedAddress(address);
-                                                    setShowAddressPicker(false);
-                                                }}
-                                            >
-                                                <Icon
-                                                    name={selected ? 'check-circle' : 'circle'}
-                                                    size={16}
-                                                    color={selected ? '#258B3E' : '#9e9e9e'}
-                                                />
-                                                <LocalizedText style={styles.addressOptionText} numberOfLines={2}>
-                                                    {[address.label, address.line1, address.city, address.pincode]
-                                                        .filter(Boolean)
-                                                        .join(' · ')}
-                                                </LocalizedText>
-                                            </TouchableOpacity>
-                                        );
-                                    })}
+                                {showAddressPicker && (
+                                    <View style={styles.addressPickerList}>
+                                        {addresses.map((address) => {
+                                            const selected = address.id === selectedAddress?.id;
+                                            return (
+                                                <TouchableOpacity
+                                                    key={address.id}
+                                                    style={[styles.addressOption, selected && styles.addressOptionSelected]}
+                                                    onPress={() => {
+                                                        setSelectedAddress(address);
+                                                        setShowAddressPicker(false);
+                                                    }}
+                                                >
+                                                    <Icon
+                                                        name={selected ? 'check-circle' : 'circle'}
+                                                        size={16}
+                                                        color={selected ? '#258B3E' : '#9e9e9e'}
+                                                    />
+                                                    <LocalizedText style={styles.addressOptionText} numberOfLines={2}>
+                                                        {[address.label, address.line1, address.city, address.pincode]
+                                                            .filter(Boolean)
+                                                            .join(' · ')}
+                                                    </LocalizedText>
+                                                </TouchableOpacity>
+                                            );
+                                        })}
+                                        <TouchableOpacity
+                                            style={styles.manageAddressRow}
+                                            onPress={() => {
+                                                setShowAddressPicker(false);
+                                                navigation.navigate('AddressScreen');
+                                            }}
+                                        >
+                                            <Icon name="plus-circle" size={15} color="#258B3E" />
+                                            <LocalizedText style={styles.manageAddressRowText}>
+                                                Manage or add address
+                                            </LocalizedText>
+                                        </TouchableOpacity>
+                                    </View>
+                                )}
 
                                 <View style={styles.optionDivider} />
 
@@ -1827,6 +1851,32 @@ const styles = StyleSheet.create({
     },
     changeLink: {
         fontSize: 13,
+        fontFamily: 'Poppins-SemiBold',
+        color: '#258B3E',
+    },
+    switchAddressBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+    },
+    addressPickerList: {
+        marginTop: 4,
+    },
+    manageAddressRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        marginTop: 8,
+        paddingVertical: 10,
+        paddingHorizontal: 10,
+        borderRadius: 12,
+        borderWidth: 1,
+        borderStyle: 'dashed',
+        borderColor: '#b7dec0',
+        backgroundColor: '#f5fbf6',
+    },
+    manageAddressRowText: {
+        fontSize: 12,
         fontFamily: 'Poppins-SemiBold',
         color: '#258B3E',
     },

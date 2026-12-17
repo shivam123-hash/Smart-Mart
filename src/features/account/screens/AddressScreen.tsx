@@ -86,8 +86,8 @@ const AddressScreen = ({ navigation }: any) => {
   const [showDeleteSheet, setShowDeleteSheet] = useState(false);
   const [addressToDelete, setAddressToDelete] = useState<any>(null);
 
-  // Animation values
-  const headerAnim = useRef(new Animated.Value(0)).current;
+  // Keep header immediately visible during screen push transition
+  const headerAnim = useRef(new Animated.Value(1)).current;
   const currentLocationAnim = useRef(new Animated.Value(0)).current;
   const sectionTitleAnim = useRef(new Animated.Value(0)).current;
   const addButtonAnim = useRef(new Animated.Value(0)).current;
@@ -119,23 +119,18 @@ const AddressScreen = ({ navigation }: any) => {
 
   useEffect(() => {
     Animated.sequence([
-      Animated.timing(headerAnim, {
-        toValue: 1,
-        duration: 380,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
       Animated.parallel([
         Animated.timing(currentLocationAnim, {
           toValue: 1,
-          duration: 420,
-          easing: Easing.out(Easing.cubic),
+          duration: 340,
+          easing: Easing.bezier(0.32, 0.72, 0, 1),
           useNativeDriver: true,
         }),
         Animated.timing(sectionTitleAnim, {
           toValue: 1,
-          duration: 400,
-          delay: 60,
+          duration: 340,
+          delay: 50,
+          easing: Easing.bezier(0.32, 0.72, 0, 1),
           useNativeDriver: true,
         }),
       ]),

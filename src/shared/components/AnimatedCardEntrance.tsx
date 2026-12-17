@@ -15,12 +15,12 @@ export const AnimatedCardEntrance: React.FC<AnimatedCardEntranceProps> = ({
   const anim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    const delay = Math.min(index, 6) * 30;
+    const delay = Math.min(index, 5) * 32;
     Animated.timing(anim, {
       toValue: 1,
-      duration: 280,
+      duration: 360,
       delay,
-      easing: Easing.bezier(0.22, 1, 0.36, 1),
+      easing: Easing.bezier(0.32, 0.72, 0, 1),
       useNativeDriver: true,
     }).start();
   }, [anim, index]);
@@ -35,13 +35,7 @@ export const AnimatedCardEntrance: React.FC<AnimatedCardEntranceProps> = ({
             {
               translateY: anim.interpolate({
                 inputRange: [0, 1],
-                outputRange: [12, 0],
-              }),
-            },
-            {
-              scale: anim.interpolate({
-                inputRange: [0, 1],
-                outputRange: [0.98, 1],
+                outputRange: [16, 0],
               }),
             },
           ],

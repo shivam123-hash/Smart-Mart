@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
-import { View, StyleSheet, ScrollView, StatusBar, Animated, Image, FlatList, Modal, TouchableWithoutFeedback, Dimensions, RefreshControl, KeyboardAvoidingView, Platform } from 'react-native';
+import { View, StyleSheet, ScrollView, StatusBar, Animated, Easing, Image, FlatList, Modal, TouchableWithoutFeedback, Dimensions, RefreshControl, KeyboardAvoidingView, Platform } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
@@ -130,8 +130,8 @@ const MyOrdersScreen = ({ navigation }: any) => {
     return unsubscribe;
   }, [loadOrders, navigation, shouldFetchOnFocus]);
 
-  // Animations
-  const headerAnim = useRef(new Animated.Value(0)).current;
+  // Keep header immediately visible during screen push transition
+  const headerAnim = useRef(new Animated.Value(1)).current;
   const tabsAnim = useRef(new Animated.Value(0)).current;
   const listAnim = useRef(new Animated.Value(0)).current;
   const itemAnims = useRef(ORDERS.map(() => new Animated.Value(0))).current;
@@ -143,22 +143,22 @@ const MyOrdersScreen = ({ navigation }: any) => {
   const reorderBackdrop = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    Animated.stagger(60, [
-      Animated.timing(headerAnim, { toValue: 1, duration: 380, useNativeDriver: true }),
-      Animated.timing(tabsAnim, { toValue: 1, duration: 400, useNativeDriver: true }),
-      Animated.timing(listAnim, { toValue: 1, duration: 420, useNativeDriver: true }),
+    const ease = Easing.bezier(0.22, 1, 0.36, 1);
+    Animated.stagger(40, [
+      Animated.timing(tabsAnim, { toValue: 1, duration: 240, easing: ease, useNativeDriver: true }),
+      Animated.timing(listAnim, { toValue: 1, duration: 260, easing: ease, useNativeDriver: true }),
     ]).start();
 
-    const anims = itemAnims.map((anim, index) =>
+    const anims = itemAnims.map((anim) =>
       Animated.timing(anim, {
         toValue: 1,
-        duration: 400,
-        delay: 220 + index * 70,
+        duration: 240,
+        easing: ease,
         useNativeDriver: true,
       })
     );
-    Animated.stagger(40, anims).start();
-  }, [headerAnim, itemAnims, listAnim, tabsAnim]);
+    Animated.stagger(28, anims).start();
+  }, [itemAnims, listAnim, tabsAnim]);
 
   // Rate sheet animation
   useEffect(() => {

@@ -61,17 +61,20 @@ export const useHomeEntranceAnimation = (
         setIsHeaderLanded(true);
       }, 140);
 
+      const ease = Easing.bezier(0.32, 0.72, 0, 1);
+
       // 1. Header Animation
       Animated.parallel([
         Animated.timing(headerSlideY, {
           toValue: 0,
           duration: 420,
-          easing: Easing.bezier(0.22, 1, 0.36, 1),
+          easing: ease,
           useNativeDriver: true,
         }),
         Animated.timing(headerOpacity, {
           toValue: 1,
-          duration: 320,
+          duration: 340,
+          easing: ease,
           useNativeDriver: true,
         }),
       ]).start();
@@ -82,20 +85,21 @@ export const useHomeEntranceAnimation = (
           Animated.parallel([
             Animated.timing(cat.translateX, {
               toValue: 0,
-              duration: 360,
-              easing: Easing.bezier(0.22, 1, 0.36, 1),
+              duration: 380,
+              easing: ease,
               useNativeDriver: true,
             }),
             Animated.timing(cat.opacity, {
               toValue: 1,
-              duration: 300,
+              duration: 320,
+              easing: ease,
               useNativeDriver: true,
             }),
           ])
         );
 
-        Animated.stagger(36, categoryAnimations).start();
-      }, 110);
+        Animated.stagger(32, categoryAnimations).start();
+      }, 80);
 
       // 3. Staggered Feed Sections
       const sectionTimers = feedSections.map((section, idx) => {
@@ -103,17 +107,18 @@ export const useHomeEntranceAnimation = (
           Animated.parallel([
             Animated.timing(section.translateY, {
               toValue: 0,
-              duration: 380,
-              easing: Easing.bezier(0.22, 1, 0.36, 1),
+              duration: 400,
+              easing: ease,
               useNativeDriver: true,
             }),
             Animated.timing(section.opacity, {
               toValue: 1,
-              duration: 300,
+              duration: 320,
+              easing: ease,
               useNativeDriver: true,
             }),
           ]).start();
-        }, 160 + idx * 80);
+        }, 110 + idx * 65);
       });
 
       return () => {

@@ -184,8 +184,8 @@ const TrackOrderScreen = ({ route, navigation }: any) => {
                   ? 'Delivery is in progress'
                   : 'Tracking information unavailable');
 
-  // Animations
-  const headerAnim = useRef(new Animated.Value(0)).current;
+  // Keep header immediately visible during screen push transition
+  const headerAnim = useRef(new Animated.Value(1)).current;
   const etaAnim = useRef(new Animated.Value(0)).current;
   const sectionAnim = useRef(new Animated.Value(0)).current;
   const deliveryAnim = useRef(new Animated.Value(0)).current;
@@ -216,22 +216,18 @@ const TrackOrderScreen = ({ route, navigation }: any) => {
 
   useEffect(() => {
     // Entrance sequence
-    Animated.stagger(80, [
-      Animated.timing(headerAnim, {
-        toValue: 1,
-        duration: 380,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
+    Animated.stagger(65, [
       Animated.spring(etaAnim, {
         toValue: 1,
-        friction: 7,
-        tension: 50,
+        damping: 20,
+        stiffness: 180,
+        mass: 0.9,
         useNativeDriver: true,
       }),
       Animated.timing(sectionAnim, {
         toValue: 1,
-        duration: 400,
+        duration: 340,
+        easing: Easing.bezier(0.32, 0.72, 0, 1),
         useNativeDriver: true,
       }),
     ]).start();

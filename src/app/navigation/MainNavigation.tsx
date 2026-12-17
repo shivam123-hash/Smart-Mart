@@ -1,7 +1,11 @@
 import React, { useCallback } from 'react';
-import { createBottomTabNavigator, BottomTabBarProps } from '@react-navigation/bottom-tabs';
+import {
+  createBottomTabNavigator,
+  BottomTabBarProps,
+} from '@react-navigation/bottom-tabs';
 import Icon from '@react-native-vector-icons/feather';
 import FloatingPillTabBar from './FloatingPillTabBar';
+import { SMOOTH_TAB_SCREEN_OPTIONS } from './tabTransitionConfig';
 import { useCart } from '../../features/cart/context/CartContext';
 import HomeScreen from '../../features/home/screens/HomeScreen';
 import CartScreen from '../../features/cart/screens/CartScreen';
@@ -38,14 +42,11 @@ const MainNavigation = () => {
   return (
     <Tab.Navigator
       backBehavior="history"
+      detachInactiveScreens={false}
       tabBar={renderTabBar}
       screenOptions={{
         headerShown: false,
-        animation: 'fade',
-        transitionSpec: {
-          animation: 'timing',
-          config: { duration: 160 },
-        },
+        ...SMOOTH_TAB_SCREEN_OPTIONS,
       }}
     >
       <Tab.Screen name="Home" component={HomeScreen} />

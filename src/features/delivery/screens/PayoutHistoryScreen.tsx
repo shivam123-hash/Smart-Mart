@@ -283,26 +283,19 @@ const PayoutHistoryScreen = ({ navigation }: { navigation: any }) => {
     }
   };
 
-  const headerAnim = useRef(new Animated.Value(0)).current;
+  const headerAnim = useRef(new Animated.Value(1)).current;
   const balanceAnim = useRef(new Animated.Value(0)).current;
   const payoutAnims = useRef(Array.from({ length: 20 }, () => new Animated.Value(0))).current;
   const processingPulse = useRef(new Animated.Value(1)).current;
 
   useEffect(() => {
-    const entrance = Animated.stagger(100, [
-      Animated.timing(headerAnim, {
-        toValue: 1,
-        duration: 420,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.spring(balanceAnim, {
-        toValue: 1,
-        friction: 8,
-        tension: 50,
-        useNativeDriver: true,
-      }),
-    ]);
+    const entrance = Animated.spring(balanceAnim, {
+      toValue: 1,
+      damping: 20,
+      stiffness: 170,
+      mass: 0.9,
+      useNativeDriver: true,
+    });
     entrance.start();
     const payoutRows = payoutAnims.map((anim, index) =>
       Animated.timing(anim, {

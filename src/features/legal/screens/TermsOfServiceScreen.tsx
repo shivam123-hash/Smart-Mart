@@ -159,8 +159,8 @@ const TermsOfServiceScreen = ({ navigation }: any) => {
   const [showTop, setShowTop] = useState(false);
   const [activeChip, setActiveChip] = useState<string | null>(null);
 
-  // Animations
-  const headerAnim = useRef(new Animated.Value(0)).current;
+  // Keep header immediately visible during screen push transition
+  const headerAnim = useRef(new Animated.Value(1)).current;
   const introAnim = useRef(new Animated.Value(0)).current;
   const chipsAnim = useRef(new Animated.Value(0)).current;
   const sectionAnims = useRef(SECTIONS.map(() => new Animated.Value(0))).current;
@@ -168,22 +168,18 @@ const TermsOfServiceScreen = ({ navigation }: any) => {
   const topBtnAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    Animated.stagger(80, [
-      Animated.timing(headerAnim, {
-        toValue: 1,
-        duration: 380,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
+    Animated.stagger(65, [
       Animated.spring(introAnim, {
         toValue: 1,
-        friction: 7,
-        tension: 50,
+        damping: 20,
+        stiffness: 170,
+        mass: 0.9,
         useNativeDriver: true,
       }),
       Animated.timing(chipsAnim, {
         toValue: 1,
-        duration: 400,
+        duration: 340,
+        easing: Easing.bezier(0.32, 0.72, 0, 1),
         useNativeDriver: true,
       }),
     ]).start();

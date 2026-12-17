@@ -169,31 +169,23 @@ const SettingsScreen = ({ navigation }: any) => {
   const [deletePassword, setDeletePassword] = useState('');
   const [isDeleting, setIsDeleting] = useState(false);
 
-  // Animations
-  const headerAnim = useRef(new Animated.Value(0)).current;
+  // Keep header immediately visible during screen push transition
+  const headerAnim = useRef(new Animated.Value(1)).current;
   const sectionAnims = useRef([0, 1, 2, 3].map(() => new Animated.Value(0))).current;
 
   useEffect(() => {
-    Animated.timing(headerAnim, {
-      toValue: 1,
-      duration: 380,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-    }).start();
-
     Animated.stagger(
-      90,
+      45,
       sectionAnims.map((anim) =>
         Animated.timing(anim, {
           toValue: 1,
-          duration: 420,
-          delay: 140,
-          easing: Easing.out(Easing.cubic),
+          duration: 280,
+          easing: Easing.bezier(0.22, 1, 0.36, 1),
           useNativeDriver: true,
         })
       )
     ).start();
-  }, [headerAnim, sectionAnims]);
+  }, [sectionAnims]);
 
   useEffect(() => {
     if (!isAuthenticated) return;

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import {
   Animated,
+  Easing,
   Pressable,
   StyleSheet,
   Text,
@@ -19,9 +20,9 @@ export interface FloatingPillTabBarProps extends BottomTabBarProps {
 }
 
 const SPRING_CONFIG = {
-  damping: 20,
-  stiffness: 220,
-  mass: 0.85,
+  damping: 24,
+  stiffness: 150,
+  mass: 1,
   useNativeDriver: true,
 };
 
@@ -56,7 +57,7 @@ interface CircleTabProps {
   onLongPress: () => void;
 }
 
-const CircleTab: React.FC<CircleTabProps> = ({
+const CircleTab: React.FC<CircleTabProps> = React.memo(({
   index,
   activeIndex,
   step,
@@ -85,7 +86,8 @@ const CircleTab: React.FC<CircleTabProps> = ({
       }),
       Animated.timing(circleOpacity, {
         toValue: isFocused ? 0 : 1,
-        duration: 180,
+        duration: 300,
+        easing: Easing.bezier(0.32, 0.72, 0, 1),
         useNativeDriver: true,
       }),
       Animated.spring(circleScale, {
@@ -144,7 +146,7 @@ const CircleTab: React.FC<CircleTabProps> = ({
       </Pressable>
     </Animated.View>
   );
-};
+});
 
 const FloatingPillTabBar: React.FC<FloatingPillTabBarProps> = ({
   state,
@@ -189,30 +191,43 @@ const FloatingPillTabBar: React.FC<FloatingPillTabBarProps> = ({
 
   const pillTranslateX = useRef(new Animated.Value(activeIndex * step)).current;
   const contentAnim = useRef(new Animated.Value(1)).current;
+  const prevActiveIndexRef = useRef(activeIndex);
 
   useEffect(() => {
-    contentAnim.setValue(0);
+    const tabChanged = prevActiveIndexRef.current !== activeIndex;
+    prevActiveIndexRef.current = activeIndex;
+
+    if (tabChanged) {
+      contentAnim.setValue(0.45);
+    }
     Animated.parallel([
       Animated.spring(pillTranslateX, {
         toValue: activeIndex * step,
         ...SPRING_CONFIG,
       }),
-      Animated.timing(contentAnim, {
-        toValue: 1,
-        duration: 200,
-        useNativeDriver: true,
-      }),
+      ...(tabChanged
+        ? [
+            Animated.timing(contentAnim, {
+              toValue: 1,
+              duration: 340,
+              easing: Easing.bezier(0.32, 0.72, 0, 1),
+              useNativeDriver: true,
+            }),
+          ]
+        : []),
     ]).start();
   }, [activeIndex, step, pillTranslateX, contentAnim]);
 
   const contentScale = contentAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0.9, 1],
+    inputRange: [0.45, 1],
+    outputRange: [0.94, 1],
+    extrapolate: 'clamp',
   });
 
   const labelTranslateX = contentAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [6, 0],
+    inputRange: [0.45, 1],
+    outputRange: [4, 0],
+    extrapolate: 'clamp',
   });
 
   return (

@@ -106,7 +106,7 @@ const DeliveryOrderDetailsScreen = ({
   const [pickupHandoverRequired, setPickupHandoverRequired] = useState<boolean>(
     Boolean(order?.pickupHandover?.required),
   );
-  const headerAnim = useRef(new Animated.Value(0)).current;
+  const headerAnim = useRef(new Animated.Value(1)).current;
   const summaryAnim = useRef(new Animated.Value(0)).current;
   const routeAnim = useRef(new Animated.Value(0)).current;
   const actionAnim = useRef(new Animated.Value(0)).current;
@@ -117,29 +117,24 @@ const DeliveryOrderDetailsScreen = ({
   const isCompleted = currentStage === ORDER_STAGES.length - 1;
 
   useEffect(() => {
-    const entrance = Animated.stagger(90, [
-      Animated.timing(headerAnim, {
-        toValue: 1,
-        duration: 420,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
+    const entrance = Animated.stagger(65, [
       Animated.spring(summaryAnim, {
         toValue: 1,
-        friction: 8,
-        tension: 50,
+        damping: 20,
+        stiffness: 170,
+        mass: 0.9,
         useNativeDriver: true,
       }),
       Animated.timing(routeAnim, {
         toValue: 1,
-        duration: 440,
-        easing: Easing.out(Easing.cubic),
+        duration: 360,
+        easing: Easing.bezier(0.32, 0.72, 0, 1),
         useNativeDriver: true,
       }),
       Animated.timing(actionAnim, {
         toValue: 1,
-        duration: 380,
-        easing: Easing.out(Easing.cubic),
+        duration: 340,
+        easing: Easing.bezier(0.32, 0.72, 0, 1),
         useNativeDriver: true,
       }),
     ]);

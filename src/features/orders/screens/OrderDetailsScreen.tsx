@@ -170,31 +170,23 @@ const OrderDetailsScreen = ({ route, navigation }: any) => {
         }
     }, [detail?.rating?.storeRating]);
 
-    // Animations
-    const headerAnim = useRef(new Animated.Value(0)).current;
+    // Keep header immediately visible during screen push transition
+    const headerAnim = useRef(new Animated.Value(1)).current;
     const sectionAnims = useRef([0, 1, 2, 3, 4].map(() => new Animated.Value(0))).current;
 
     useEffect(() => {
-        Animated.timing(headerAnim, {
-            toValue: 1,
-            duration: 380,
-            easing: Easing.out(Easing.cubic),
-            useNativeDriver: true,
-        }).start();
-
         Animated.stagger(
-            80,
+            60,
             sectionAnims.map((anim) =>
                 Animated.timing(anim, {
                     toValue: 1,
-                    duration: 420,
-                    delay: 120,
-                    easing: Easing.out(Easing.cubic),
+                    duration: 340,
+                    easing: Easing.bezier(0.32, 0.72, 0, 1),
                     useNativeDriver: true,
                 })
             )
         ).start();
-    }, [headerAnim, sectionAnims]);
+    }, [sectionAnims]);
 
     const sectionStyle = (index: number) => ({
         opacity: sectionAnims[index],

@@ -6,6 +6,7 @@ import { AnimatedCardEntrance } from '../../shared/components/AnimatedCardEntran
 import { createBottomTabNavigator, BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import Icon from '@react-native-vector-icons/feather';
 import FloatingPillTabBar from './FloatingPillTabBar';
+import { SMOOTH_TAB_SCREEN_OPTIONS } from './tabTransitionConfig';
 import { useFocusCooldown } from '../../shared/hooks/useFocusCooldown';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import LogoutBottomSheet from '../../features/account/components/LogoutBottomSheet';
@@ -86,7 +87,7 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
   const [answeringOfferId, setAnsweringOfferId] = useState<string | null>(null);
   const [refreshingDashboard, setRefreshingDashboard] = useState(false);
   const { shouldFetchOnFocus: shouldFetchDashboardOnFocus, markFetched: markDashboardFetched } = useFocusCooldown();
-  const headerAnim = useRef(new Animated.Value(0)).current;
+  const headerAnim = useRef(new Animated.Value(1)).current;
   const statusAnim = useRef(new Animated.Value(0)).current;
   const statsAnim = useRef(new Animated.Value(0)).current;
   const activityAnim = useRef(new Animated.Value(0)).current;
@@ -112,38 +113,32 @@ const DeliveryDashboard = ({ navigation }: { navigation: any }) => {
   const activityPulse = useRef(new Animated.Value(1)).current;
 
   useEffect(() => {
-    const entrance = Animated.stagger(100, [
-      Animated.parallel([
-        Animated.timing(headerAnim, {
-          toValue: 1,
-          duration: 560,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-      ]),
+    const ease = Easing.bezier(0.32, 0.72, 0, 1);
+    const entrance = Animated.stagger(80, [
       Animated.spring(statusAnim, {
         toValue: 1,
-        friction: 8,
-        tension: 55,
+        damping: 20,
+        stiffness: 170,
+        mass: 0.9,
         useNativeDriver: true,
       }),
       Animated.timing(statsAnim, {
         toValue: 1,
-        duration: 480,
-        easing: Easing.out(Easing.cubic),
+        duration: 420,
+        easing: ease,
         useNativeDriver: true,
       }),
       Animated.timing(activityAnim, {
         toValue: 1,
-        duration: 480,
-        easing: Easing.out(Easing.cubic),
+        duration: 420,
+        easing: ease,
         useNativeDriver: true,
       }),
     ]);
 
     entrance.start();
     return () => entrance.stop();
-  }, [activityAnim, headerAnim, statsAnim, statusAnim]);
+  }, [activityAnim, statsAnim, statusAnim]);
 
   useEffect(() => {
     const float = Animated.loop(
@@ -1528,7 +1523,7 @@ const DeliveryProfileScreen = ({ navigation }: { navigation: any }) => {
       setRefreshingProfile(false);
     }
   };
-  const headerAnim = useRef(new Animated.Value(0)).current;
+  const headerAnim = useRef(new Animated.Value(1)).current;
   const profileAnim = useRef(new Animated.Value(0)).current;
   const optionAnims = useRef(
     DELIVERY_PROFILE_OPTIONS.map(() => new Animated.Value(0)),
@@ -1561,28 +1556,21 @@ const DeliveryProfileScreen = ({ navigation }: { navigation: any }) => {
   }, [refreshProfile, showToast]);
 
   useEffect(() => {
-    const entrance = Animated.stagger(80, [
-      Animated.timing(headerAnim, {
-        toValue: 1,
-        duration: 420,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.spring(profileAnim, {
-        toValue: 1,
-        friction: 8,
-        tension: 50,
-        useNativeDriver: true,
-      }),
-    ]);
+    const ease = Easing.bezier(0.32, 0.72, 0, 1);
+    const entrance = Animated.spring(profileAnim, {
+      toValue: 1,
+      damping: 20,
+      stiffness: 170,
+      mass: 0.9,
+      useNativeDriver: true,
+    });
     entrance.start();
 
-    const optionAnimations = optionAnims.map((anim, index) =>
+    const optionAnimations = optionAnims.map((anim) =>
       Animated.timing(anim, {
         toValue: 1,
-        duration: 360,
-        delay: 180 + index * 45,
-        easing: Easing.out(Easing.cubic),
+        duration: 340,
+        easing: ease,
         useNativeDriver: true,
       }),
     );
@@ -1592,7 +1580,7 @@ const DeliveryProfileScreen = ({ navigation }: { navigation: any }) => {
       entrance.stop();
       optionAnimations.forEach((animation) => animation.stop());
     };
-  }, [headerAnim, optionAnims, profileAnim]);
+  }, [optionAnims, profileAnim]);
 
   const openProfileOption = (option: DeliveryProfileOption) => {
     if (option.route) {
@@ -1829,14 +1817,11 @@ const DeliveryProfileScreen = ({ navigation }: { navigation: any }) => {
 const DeliveryNavigation = () => (
   <Tab.Navigator
     backBehavior="history"
+    detachInactiveScreens={false}
     tabBar={renderDeliveryTabBar}
     screenOptions={{
       headerShown: false,
-      animation: 'fade',
-      transitionSpec: {
-        animation: 'timing',
-        config: { duration: 160 },
-      },
+      ...SMOOTH_TAB_SCREEN_OPTIONS,
     }}
   >
     <Tab.Screen name="Dashboard" component={DeliveryDashboard} />

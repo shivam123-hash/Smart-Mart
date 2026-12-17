@@ -120,7 +120,7 @@ const EarningsScreen = ({ navigation }: { navigation: any }) => {
       ]
     : EARNING_BREAKDOWN;
 
-  const headerAnim = useRef(new Animated.Value(0)).current;
+  const headerAnim = useRef(new Animated.Value(1)).current;
   const balanceAnim = useRef(new Animated.Value(0)).current;
   const chartAnim = useRef(new Animated.Value(0)).current;
   const breakdownAnims = useRef(
@@ -168,23 +168,18 @@ const EarningsScreen = ({ navigation }: { navigation: any }) => {
   }, [barAnims, selectedPeriod, earnings?.payoutPaise]);
 
   useEffect(() => {
-    const entrance = Animated.stagger(110, [
-      Animated.timing(headerAnim, {
-        toValue: 1,
-        duration: 420,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
+    const entrance = Animated.stagger(75, [
       Animated.spring(balanceAnim, {
         toValue: 1,
-        friction: 8,
-        tension: 50,
+        damping: 20,
+        stiffness: 170,
+        mass: 0.9,
         useNativeDriver: true,
       }),
       Animated.timing(chartAnim, {
         toValue: 1,
-        duration: 500,
-        easing: Easing.out(Easing.cubic),
+        duration: 380,
+        easing: Easing.bezier(0.32, 0.72, 0, 1),
         useNativeDriver: true,
       }),
     ]);

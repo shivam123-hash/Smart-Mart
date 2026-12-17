@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
 import LocalizedTextInput from '../../../shared/i18n/LocalizedTextInput';
-import { View, StyleSheet, ScrollView, RefreshControl, StatusBar, Animated, Dimensions, FlatList, Keyboard, TextInput as NativeTextInput } from 'react-native';
+import { View, StyleSheet, ScrollView, RefreshControl, StatusBar, Animated, Easing, Dimensions, FlatList, Keyboard, TextInput as NativeTextInput } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
@@ -135,37 +135,31 @@ const SearchAndFilterScreen = ({ navigation, route }: any) => {
     };
   }, [query, selectedCategory, selectedPrice, selectedSort, retryCount]);
 
-  // Animations
-  const headerAnim = useRef(new Animated.Value(0)).current;
+  // Animations — keep header immediately painted during screen push transition
+  const headerAnim = useRef(new Animated.Value(1)).current;
   const contentAnim = useRef(new Animated.Value(0)).current;
   const filterAnim = useRef(new Animated.Value(openFiltersParam ? 1 : 0)).current;
   const resultsAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    // Entrance animation
-    Animated.stagger(80, [
-      Animated.timing(headerAnim, {
-        toValue: 1,
-        duration: 400,
-        useNativeDriver: true,
-      }),
-      Animated.timing(contentAnim, {
-        toValue: 1,
-        duration: 450,
-        useNativeDriver: true,
-      }),
-    ]).start();
+    Animated.timing(contentAnim, {
+      toValue: 1,
+      duration: 260,
+      easing: Easing.bezier(0.22, 1, 0.36, 1),
+      useNativeDriver: true,
+    }).start();
 
     let focusTimer: ReturnType<typeof setTimeout> | undefined;
     if (!openFiltersParam) {
+      // Wait for the screen transition to settle before opening the soft keyboard.
       focusTimer = setTimeout(() => {
         searchInputRef.current?.focus();
-      }, 300);
+      }, 460);
     }
     return () => {
       if (focusTimer) clearTimeout(focusTimer);
     };
-  }, [contentAnim, headerAnim, openFiltersParam]);
+  }, [contentAnim, openFiltersParam]);
 
   useEffect(() => {
     // Filter products
@@ -285,7 +279,12 @@ const SearchAndFilterScreen = ({ navigation, route }: any) => {
           },
         ]}
       >
-        <BackButton onPress={() => navigation.goBack()} style={styles.backButton} />
+        <BackButton
+          onPress={() => {
+            Keyboard.dismiss();
+            navigation.goBack();
+          }}
+        />
 
         <View style={styles.searchBar}>
           <Icon name="search" size={18} color="#7a7a7a" style={styles.searchIcon} />
@@ -542,12 +541,6 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: '#f0f0f0',
   },
-  backButton: {
-    width: 40,
-    height: 40,
-    justifyContent: 'center',
-    alignItems: 'flex-start',
-  },
   searchBar: {
     flex: 1,
     flexDirection: 'row',
@@ -556,7 +549,7 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     paddingHorizontal: 14,
     height: 46,
-    marginRight: 10,
+    marginHorizontal: 10,
   },
   searchIcon: {
     marginRight: 10,

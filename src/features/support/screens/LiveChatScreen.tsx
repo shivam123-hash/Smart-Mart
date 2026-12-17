@@ -204,8 +204,8 @@ const LiveChatScreen = ({ navigation, route }: any) => {
   const [isSending, setIsSending] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
-  // Animations
-  const headerAnim = useRef(new Animated.Value(0)).current;
+  // Keep header immediately visible during screen push transition
+  const headerAnim = useRef(new Animated.Value(1)).current;
   const bodyAnim = useRef(new Animated.Value(0)).current;
   const inputAnim = useRef(new Animated.Value(0)).current;
   const quickAnim = useRef(new Animated.Value(0)).current;
@@ -213,22 +213,18 @@ const LiveChatScreen = ({ navigation, route }: any) => {
   const liveDot = useRef(new Animated.Value(1)).current;
 
   useEffect(() => {
-    Animated.stagger(80, [
-      Animated.timing(headerAnim, {
-        toValue: 1,
-        duration: 380,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
+    Animated.stagger(60, [
       Animated.timing(bodyAnim, {
         toValue: 1,
-        duration: 400,
+        duration: 340,
+        easing: Easing.bezier(0.32, 0.72, 0, 1),
         useNativeDriver: true,
       }),
       Animated.spring(inputAnim, {
         toValue: 1,
-        friction: 8,
-        tension: 45,
+        damping: 20,
+        stiffness: 180,
+        mass: 0.9,
         useNativeDriver: true,
       }),
     ]).start();
@@ -413,7 +409,7 @@ const LiveChatScreen = ({ navigation, route }: any) => {
           },
         ]}
       >
-        <BackButton onPress={() => navigation.goBack()} style={styles.backButton} />
+        <BackButton onPress={() => navigation.goBack()} />
 
         <View style={styles.headerCenter}>
           <View style={styles.headerAvatar}>
@@ -617,12 +613,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#ffffff',
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: '#f0f0f0',
-  },
-  backButton: {
-    width: 40,
-    height: 40,
-    justifyContent: 'center',
-    alignItems: 'flex-start',
   },
   headerCenter: {
     flexDirection: 'row',

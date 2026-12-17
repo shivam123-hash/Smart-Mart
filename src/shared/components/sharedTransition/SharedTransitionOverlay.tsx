@@ -174,14 +174,14 @@ export const SharedTransitionOverlay = ({
         Animated.parallel([
           Animated.timing(animProgress, {
             toValue: 1,
-            duration: 500,
-            easing: Easing.bezier(0.4, 0.0, 0.2, 1),
+            duration: 480,
+            easing: Easing.bezier(0.32, 0.72, 0, 1),
             useNativeDriver: Platform.OS === 'android',
           }),
           Animated.timing(backdropOpacity, {
             toValue: 1,
-            duration: 450,
-            easing: Easing.out(Easing.ease),
+            duration: 400,
+            easing: Easing.bezier(0.32, 0.72, 0, 1),
             useNativeDriver: true,
           }),
         ]).start();
@@ -190,22 +190,23 @@ export const SharedTransitionOverlay = ({
           Animated.parallel([
             Animated.timing(contentProgress, {
               toValue: 1,
-              duration: 340,
-              easing: Easing.bezier(0.4, 0.0, 0.2, 1),
+              duration: 320,
+              easing: Easing.bezier(0.32, 0.72, 0, 1),
               useNativeDriver: true,
             }),
             Animated.spring(bottomBarAnim, {
               toValue: 1,
-              friction: 8,
-              tension: 38,
+              damping: 22,
+              stiffness: 165,
+              mass: 0.95,
               useNativeDriver: true,
             }),
           ]).start();
-        }, 240);
+        }, 180);
 
         const hardwareLayerTimer = setTimeout(() => {
           setIsTransitioning(false);
-        }, 620);
+        }, 500);
 
         openingTimers.current = [contentTimer, hardwareLayerTimer];
       });
@@ -247,20 +248,21 @@ export const SharedTransitionOverlay = ({
     const returnAnimation = Animated.parallel([
       Animated.timing(contentProgress, {
         toValue: 1,
-        duration: 240,
-        easing: Easing.out(Easing.cubic),
+        duration: 300,
+        easing: Easing.bezier(0.32, 0.72, 0, 1),
         useNativeDriver: true,
       }),
       Animated.spring(bottomBarAnim, {
         toValue: 1,
-        friction: 8,
-        tension: 42,
+        damping: 22,
+        stiffness: 170,
+        mass: 0.95,
         useNativeDriver: true,
       }),
       Animated.timing(backdropOpacity, {
         toValue: 1,
-        duration: 220,
-        easing: Easing.out(Easing.ease),
+        duration: 280,
+        easing: Easing.bezier(0.32, 0.72, 0, 1),
         useNativeDriver: true,
       }),
     ]);
@@ -300,18 +302,18 @@ export const SharedTransitionOverlay = ({
       }),
       Animated.timing(animProgress, {
         toValue: 0,
-        duration: 420,
-        easing: Easing.bezier(0.4, 0.0, 0.2, 1),
+        duration: 400,
+        easing: Easing.bezier(0.32, 0.72, 0, 1),
         useNativeDriver: Platform.OS === 'android',
       }),
       Animated.timing(dragY, {
         toValue: 0,
-        duration: 380,
+        duration: 340,
         useNativeDriver: Platform.OS === 'android',
       }),
       Animated.timing(backdropOpacity, {
         toValue: 0,
-        duration: 380,
+        duration: 340,
         useNativeDriver: true,
       }),
     ]).start(() => {

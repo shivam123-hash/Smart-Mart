@@ -7,6 +7,7 @@ import {
   ScrollView,
   StatusBar,
   Animated,
+  Easing,
   Platform,
   KeyboardAvoidingView,
 } from 'react-native';
@@ -41,31 +42,28 @@ const EditProfileScreen = ({ navigation }: any) => {
   const [otpBusy, setOtpBusy] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  // Animations
-  const headerAnim = useRef(new Animated.Value(0)).current;
+  // Keep header immediately visible during screen push transition
+  const headerAnim = useRef(new Animated.Value(1)).current;
   const formAnim = useRef(new Animated.Value(0)).current;
   const buttonAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    Animated.stagger(80, [
-      Animated.timing(headerAnim, {
-        toValue: 1,
-        duration: 380,
-        useNativeDriver: true,
-      }),
+    Animated.parallel([
       Animated.timing(formAnim, {
         toValue: 1,
-        duration: 450,
+        duration: 280,
+        easing: Easing.bezier(0.22, 1, 0.36, 1),
         useNativeDriver: true,
       }),
       Animated.spring(buttonAnim, {
         toValue: 1,
-        friction: 8,
-        tension: 45,
+        damping: 20,
+        stiffness: 220,
+        mass: 0.85,
         useNativeDriver: true,
       }),
     ]).start();
-  }, [buttonAnim, formAnim, headerAnim]);
+  }, [buttonAnim, formAnim]);
 
   // ----------------------------------------------------------- save
 

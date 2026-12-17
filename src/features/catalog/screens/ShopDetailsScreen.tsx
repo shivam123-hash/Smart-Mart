@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { Animated, Easing, Image, Platform, RefreshControl, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
+import { Animated, Easing, Image, RefreshControl, ScrollView, StatusBar, StyleSheet, View } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
@@ -130,37 +130,24 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
   }, [shop.id, shop.slug, shop.distanceKm, shopName, productRetry]);
 
   const entranceAnims = useRef(
-    Array.from({ length: 12 }, () => new Animated.Value(0)),
+    Array.from({ length: 12 }, (_, idx) => new Animated.Value(idx === 0 ? 1 : 0)),
   ).current;
   useEffect(() => {
-    entranceAnims.forEach((anim) => anim.setValue(0));
+    const bodyAnims = entranceAnims.slice(1);
+    bodyAnims.forEach((anim) => anim.setValue(0));
 
-    const startEntranceAnimation = () => {
-      Animated.stagger(
-        45,
-        entranceAnims.map((anim) =>
-          Animated.timing(anim, {
-            toValue: 1,
-            duration: 280,
-            easing: Easing.out(Easing.cubic),
-            useNativeDriver: true,
-          }),
-        ),
-      ).start();
-    };
-
-    if (Platform.OS === 'android') {
-      const unsubscribe = navigation.addListener('transitionEnd', (event: any) => {
-        if (!event.data.closing) {
-          startEntranceAnimation();
-        }
-      });
-
-      return unsubscribe;
-    }
-
-    startEntranceAnimation();
-  }, [entranceAnims, navigation]);
+    Animated.stagger(
+      36,
+      bodyAnims.map((anim) =>
+        Animated.timing(anim, {
+          toValue: 1,
+          duration: 340,
+          easing: Easing.bezier(0.32, 0.72, 0, 1),
+          useNativeDriver: true,
+        }),
+      ),
+    ).start();
+  }, [entranceAnims]);
 
   const entranceStyle = (anim: Animated.Value) => ({
     opacity: anim,
@@ -168,13 +155,7 @@ const ShopDetailsScreen = ({ navigation, route }: any) => {
       {
         translateY: anim.interpolate({
           inputRange: [0, 1],
-          outputRange: [24, 0],
-        }),
-      },
-      {
-        scale: anim.interpolate({
-          inputRange: [0, 1],
-          outputRange: [0.96, 1],
+          outputRange: [16, 0],
         }),
       },
     ],

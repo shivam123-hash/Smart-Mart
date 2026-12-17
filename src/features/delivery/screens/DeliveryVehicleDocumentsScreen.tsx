@@ -348,25 +348,18 @@ const DeliveryVehicleDocumentsScreen = ({ navigation }: { navigation: any }) => 
     }
   };
   const insets = useSafeAreaInsets();
-  const headerAnim = useRef(new Animated.Value(0)).current;
+  const headerAnim = useRef(new Animated.Value(1)).current;
   const vehicleAnim = useRef(new Animated.Value(0)).current;
   const documentAnims = useRef(Array.from({ length: 5 }, () => new Animated.Value(0))).current;
 
   useEffect(() => {
-    const entrance = Animated.stagger(100, [
-      Animated.timing(headerAnim, {
-        toValue: 1,
-        duration: 400,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.spring(vehicleAnim, {
-        toValue: 1,
-        friction: 8,
-        tension: 48,
-        useNativeDriver: true,
-      }),
-    ]);
+    const entrance = Animated.spring(vehicleAnim, {
+      toValue: 1,
+      damping: 20,
+      stiffness: 170,
+      mass: 0.9,
+      useNativeDriver: true,
+    });
     entrance.start();
 
     const documentEntries = documentAnims.map((anim, index) =>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<set xmlns:android="http://schemas.android.com/apk/res/android"
+    android:interpolator="@anim/sm_ease_out">
+    <translate
+        android:duration="460"
+        android:fromXDelta="100%"
+        android:toXDelta="0%" />
+    <alpha
+        android:duration="340"
+        android:fromAlpha="0.92"
+        android:toAlpha="1.0" />
+</set>

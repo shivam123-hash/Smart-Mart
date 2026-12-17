@@ -34,24 +34,40 @@ import DeliveryVehicleDocumentsScreen from '../../features/delivery/screens/Deli
 
 const Stack = createNativeStackNavigator();
 
+const SHELL_SCREEN_OPTIONS = {
+  animation: 'fade' as const,
+  animationDuration: 360,
+  gestureEnabled: false,
+};
+
+const SHEET_SCREEN_OPTIONS = {
+  animation: 'fade_from_bottom' as const,
+  animationDuration: 440,
+  gestureDirection: 'vertical' as const,
+  animationMatchesGesture: true,
+};
+
 const RootNavigation = () => {
   return (
     <Stack.Navigator
       screenOptions={{
         headerShown: false,
-        animation: Platform.OS === 'ios' ? 'default' : 'slide_from_right',
-        animationDuration: 240,
+        contentStyle: { backgroundColor: '#f8f9fa' },
+        animation: Platform.OS === 'ios' ? 'default' : 'ios_from_right',
+        animationDuration: 460,
         gestureEnabled: true,
+        fullScreenGestureEnabled: true,
+        animationMatchesGesture: true,
         freezeOnBlur: true,
       }}
     >
-      <Stack.Screen name="SplashScreen" component={SplashScreen} />
-      <Stack.Screen name="OnBoardingScreen" component={OnBoardingScreen} />
-      <Stack.Screen name="LoginScreen" component={LoginScreen} />
+      <Stack.Screen name="SplashScreen" component={SplashScreen} options={SHELL_SCREEN_OPTIONS} />
+      <Stack.Screen name="OnBoardingScreen" component={OnBoardingScreen} options={SHELL_SCREEN_OPTIONS} />
+      <Stack.Screen name="LoginScreen" component={LoginScreen} options={SHELL_SCREEN_OPTIONS} />
       <Stack.Screen name="SignupScreen" component={SignupScreen} />
       <Stack.Screen name="ForgotPasswordScreen" component={ForgotPasswordScreen} />
-      <Stack.Screen name="MainNavigation" component={MainNavigation} />
-      <Stack.Screen name="DeliveryNavigation" component={DeliveryNavigation} />
+      <Stack.Screen name="MainNavigation" component={MainNavigation} options={SHELL_SCREEN_OPTIONS} />
+      <Stack.Screen name="DeliveryNavigation" component={DeliveryNavigation} options={SHELL_SCREEN_OPTIONS} />
       <Stack.Screen name="EarningsScreen" component={EarningsScreen} />
       <Stack.Screen name="PayoutHistoryScreen" component={PayoutHistoryScreen} />
       <Stack.Screen name="DeliveryOrderDetailsScreen" component={DeliveryOrderDetailsScreen} />
@@ -59,22 +75,38 @@ const RootNavigation = () => {
         name="DeliveryVehicleDocumentsScreen"
         component={DeliveryVehicleDocumentsScreen}
       />
-      <Stack.Screen name="ProductDetailsScreen" component={ProductDetailsScreen} />
+      <Stack.Screen
+        name="ProductDetailsScreen"
+        component={ProductDetailsScreen}
+        options={SHEET_SCREEN_OPTIONS}
+      />
       <Stack.Screen name="ReviewsScreen" component={ReviewsScreen} />
       <Stack.Screen name="ProductListScreen" component={ProductListScreen} />
       <Stack.Screen name="ShopDetailsScreen" component={ShopDetailsScreen} />
       <Stack.Screen name="CategoryListScreen" component={CategoryListScreen} />
-      <Stack.Screen name="CartScreen" component={CartScreen} />
-      <Stack.Screen name="SearchAndFilterScreen" component={SearchAndFilterScreen} />
+      <Stack.Screen name="CartScreen" component={CartScreen} options={SHEET_SCREEN_OPTIONS} />
+      <Stack.Screen
+        name="SearchAndFilterScreen"
+        component={SearchAndFilterScreen}
+        options={SHEET_SCREEN_OPTIONS}
+      />
       <Stack.Screen name="AddressScreen" component={AddressScreen} />
-      <Stack.Screen name="AddEditAddressScreen" component={AddEditAddressScreen} />
+      <Stack.Screen
+        name="AddEditAddressScreen"
+        component={AddEditAddressScreen}
+        options={SHEET_SCREEN_OPTIONS}
+      />
       <Stack.Screen name="EditProfileScreen" component={EditProfileScreen} />
       <Stack.Screen name="MyOrdersScreen" component={MyOrdersScreen} />
       <Stack.Screen name="OrderDetailsScreen" component={OrderDetailsScreen} />
       <Stack.Screen name="TrackOrderScreen" component={TrackOrderScreen} />
       <Stack.Screen name="NotificationsScreen" component={NotificationsScreen} />
       <Stack.Screen name="HelpScreen" component={HelpScreen} />
-      <Stack.Screen name="LiveChatScreen" component={LiveChatScreen} />
+      <Stack.Screen
+        name="LiveChatScreen"
+        component={LiveChatScreen}
+        options={SHEET_SCREEN_OPTIONS}
+      />
       <Stack.Screen name="SettingsScreen" component={SettingsScreen} />
       <Stack.Screen name="PrivacyPolicyScreen" component={PrivacyPolicyScreen} />
       <Stack.Screen name="TermsOfServiceScreen" component={TermsOfServiceScreen} />

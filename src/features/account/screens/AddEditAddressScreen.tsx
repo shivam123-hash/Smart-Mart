@@ -51,27 +51,23 @@ const AddEditAddressScreen = ({ route, navigation }: any) => {
   const [isDefault, setIsDefault] = useState(raw?.isDefault ?? existing?.isDefault ?? false);
   const [isSaving, setIsSaving] = useState(false);
 
-  // Animations
-  const headerAnim = useRef(new Animated.Value(0)).current;
+  // Keep header immediately visible during screen push transition
+  const headerAnim = useRef(new Animated.Value(1)).current;
   const formAnim = useRef(new Animated.Value(0)).current;
   const buttonAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    Animated.stagger(80, [
-      Animated.timing(headerAnim, {
-        toValue: 1,
-        duration: 380,
-        useNativeDriver: true,
-      }),
+    Animated.stagger(60, [
       Animated.timing(formAnim, {
         toValue: 1,
-        duration: 450,
+        duration: 340,
         useNativeDriver: true,
       }),
       Animated.spring(buttonAnim, {
         toValue: 1,
-        friction: 8,
-        tension: 45,
+        damping: 20,
+        stiffness: 180,
+        mass: 0.9,
         useNativeDriver: true,
       }),
     ]).start();

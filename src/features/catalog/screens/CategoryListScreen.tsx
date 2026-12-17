@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import LocalizedText from '../../../shared/i18n/LocalizedText';
-import { View, StyleSheet, ScrollView, Image, StatusBar, Animated } from 'react-native';
+import { View, StyleSheet, ScrollView, Image, StatusBar, Animated, Easing } from 'react-native';
 import TouchableOpacity from '../../../shared/components/AnimatedTouchableOpacity';
 import BackButton from '../../../shared/components/BackButton';
 import Icon from '@react-native-vector-icons/feather';
@@ -35,15 +35,15 @@ const CategoryListScreen = ({ navigation, route }: any) => {
   ).current;
 
   useEffect(() => {
-    const animations = itemAnims.map((anim: Animated.Value, index: number) =>
+    const animations = itemAnims.map((anim: Animated.Value) =>
       Animated.timing(anim, {
         toValue: 1,
-        duration: 400,
-        delay: index * 50,
+        duration: 260,
+        easing: Easing.bezier(0.22, 1, 0.36, 1),
         useNativeDriver: true,
       })
     );
-    Animated.stagger(35, animations).start();
+    Animated.stagger(24, animations).start();
   }, [itemAnims]);
 
   const getItemStyle = (index: number) => {

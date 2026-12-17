@@ -10,6 +10,7 @@ import { BackHandler, Platform, StatusBar } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import {
   createNavigationContainerRef,
+  DefaultTheme,
   NavigationContainer,
   ParamListBase,
   StackActions,
@@ -30,6 +31,15 @@ import {
 } from './src/shared/components/sharedTransition';
 
 const navigationRef = createNavigationContainerRef<ParamListBase>();
+
+const NAVIGATION_THEME = {
+  ...DefaultTheme,
+  colors: {
+    ...DefaultTheme.colors,
+    background: '#f8f9fa',
+    card: '#ffffff',
+  },
+};
 
 function App() {
   return (
@@ -108,7 +118,7 @@ function AppNavigation() {
             showProduct();
           }
         }
-      }, Platform.OS === 'android' ? 360 : 0);
+      }, Platform.OS === 'android' ? 300 : 0);
     } else if (
       overlayReturnTimer.current &&
       currentRouteKey !== overlayReturnRouteKey.current
@@ -135,6 +145,7 @@ function AppNavigation() {
     <>
       <NavigationContainer
         ref={navigationRef}
+        theme={NAVIGATION_THEME}
         onReady={syncAuthenticationState}
         onStateChange={handleNavigationStateChange}
       >

@@ -129,7 +129,7 @@ const ReviewsScreen = ({ navigation, route }: any) => {
   const [draftRating, setDraftRating] = useState(5);
   const [draftComment, setDraftComment] = useState('');
   const [submittingReview, setSubmittingReview] = useState(false);
-  const headerEntrance = useRef(new Animated.Value(0)).current;
+  const headerEntrance = useRef(new Animated.Value(1)).current;
   const summaryEntrance = useRef(new Animated.Value(0)).current;
   const reviewEntrances = useRef(
     productReviews.map(() => new Animated.Value(0)),
@@ -233,15 +233,10 @@ const ReviewsScreen = ({ navigation, route }: any) => {
   };
 
   useEffect(() => {
-    const entrance = Animated.stagger(75, [
-      Animated.timing(headerEntrance, {
-        toValue: 1,
-        duration: 320,
-        useNativeDriver: true,
-      }),
+    const entrance = Animated.stagger(55, [
       Animated.timing(summaryEntrance, {
         toValue: 1,
-        duration: 360,
+        duration: 340,
         useNativeDriver: true,
       }),
       ...reviewEntrances.map((animation) =>
